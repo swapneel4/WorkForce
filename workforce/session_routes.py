@@ -1,0 +1,83 @@
+from urllib.parse import parse_qs, urlsplit
+
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import PlainTextResponse, RedirectResponse
+from starlette.routing import Route
+
+from workforce.database import accounts, sessions
+from workforce.workspace import open_workspace
+
+
+def _origin(request):
+    try:
+        origin = urlsplit(request.headers.get('origin', ''))
+    except ValueError:
+        return None
+    if (origin.scheme not in ('http', 'https') or origin.netloc.lower() != request.headers.get('host', '').lower()
+            or request.headers.get('sec-fetch-site') not in (None, 'same-origin')):
+        return None
+    return origin
+
+
+def _reply(request, suffix=''):
+    prefix = request.scope.get('root_path', '').rstrip('/')
+    return RedirectResponse(f'{prefix}/{suffix}', status_code=303, headers={'Cache-Control': 'no-store'})
+
+
+async def _fields(request):
+    if request.headers.get('content-type', '').split(';', 1)[0] != 'application/x-www-form-urlencoded':
+        raise ValueError('Unsupported form type')
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 4096:
+            raise ValueError('Form is too large')
+        content.extend(chunk)
+    return {key: values[0] for key, values in parse_qs(content.decode('utf-8'), max_num_fields=5).items()}
+
+
+def _issue(module, username, password, remember, previous_token):
+    store = open_workspace()
+    signed_in = accounts.authenticate(store, module, username, password)
+    return sessions.create(store, signed_in, remember, previous_token) if signed_in else None
+
+
+async def sign_in(request):
+    origin = _origin(request)
+    if origin is None:
+        return PlainTextResponse('Open WorkForce to sign in.', status_code=403)
+    try:
+        fields = await _fields(request)
+    except (UnicodeError, ValueError):
+        return PlainTextResponse('Invalid sign-in form.', status_code=400)
+    module = fields.get('module')
+    if module not in ('CRM', 'HRMS'):
+        return PlainTextResponse('Choose a workspace.', status_code=400)
+    remember = fields.get('remember') == '1'
+    token = await run_in_threadpool(_issue, module, fields.get('username', '')[:180], fields.get('password', ''), remember,
+                                    request.cookies.get(sessions.COOKIE_NAME))
+    if token is None:
+        return _reply(request, f'?login_error={module}')
+    response = _reply(request)
+    response.set_cookie(sessions.COOKIE_NAME, token, max_age=sessions.REMEMBER_SECONDS if remember else None,
+                        path=request.scope.get('root_path', '') or '/', httponly=True, samesite='lax',
+                        secure=origin.scheme == 'https' or request.url.scheme == 'https')
+    return response
+
+
+def _revoke(token):
+    sessions.revoke(open_workspace(), token)
+
+
+async def sign_out(request):
+    origin = _origin(request)
+    if origin is None:
+        return PlainTextResponse('Open WorkForce to sign out.', status_code=403)
+    await run_in_threadpool(_revoke, request.cookies.get(sessions.COOKIE_NAME))
+    response = _reply(request)
+    response.delete_cookie(sessions.COOKIE_NAME, path=request.scope.get('root_path', '') or '/', httponly=True,
+                           samesite='lax', secure=origin.scheme == 'https' or request.url.scheme == 'https')
+    return response
+
+
+ROUTES = [Route('/workforce/session/login', sign_in, methods=['POST']),
+          Route('/workforce/session/logout', sign_out, methods=['POST'])]

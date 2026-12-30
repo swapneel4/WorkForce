@@ -1,0 +1,245 @@
+import sqlite3
+from contextlib import contextmanager
+from datetime import date
+from pathlib import Path
+
+from workforce.database.activity import record_change
+from workforce.database.honda import DEPARTMENTS, seed
+from workforce.database.honda_expansion import expand_demo
+from workforce.domain import HR_DEPARTMENT
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @contextmanager
+    def connect(self, write=False):
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute('PRAGMA foreign_keys = ON')
+            with connection:
+                if write:
+                    connection.execute('BEGIN IMMEDIATE')
+                yield connection
+                if write and connection.total_changes:
+                    record_change(connection)
+                    connection.execute('''
+                        INSERT INTO settings (key, value) VALUES ('workspace_revision', '1')
+                        ON CONFLICT(key) DO UPDATE SET value = CAST(settings.value AS INTEGER) + 1
+                    ''')
+        finally:
+            connection.close()
+
+    def initialize(self, demo):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as connection:
+            connection.executescript((Path(__file__).with_name('schema.sql')).read_text(encoding='utf-8'))
+        with self.connect(write=True) as connection:
+            department_columns = {row['name'] for row in connection.execute('PRAGMA table_info(departments)')}
+            if 'display_name' not in department_columns:
+                connection.execute("ALTER TABLE departments ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            employee_columns = {row['name'] for row in connection.execute('PRAGMA table_info(employees)')}
+            if 'job_level' not in employee_columns:
+                connection.execute('''
+                    ALTER TABLE employees ADD COLUMN job_level TEXT NOT NULL DEFAULT 'Employee'
+                    CHECK (job_level IN ('Employee', 'Manager', 'VP', 'CXO'))
+                ''')
+            if 'job_function' not in employee_columns:
+                connection.execute("ALTER TABLE employees ADD COLUMN job_function TEXT NOT NULL DEFAULT ''")
+                functions = {department.casefold(): function for department, function, *_ in DEPARTMENTS}
+                departments = connection.execute('SELECT id, name FROM departments').fetchall()
+                connection.executemany('UPDATE employees SET job_function = ? WHERE department_id = ?', (
+                    (functions.get(row['name'].casefold(), row['name']), row['id']) for row in departments
+                ))
+            project_columns = {row['name'] for row in connection.execute('PRAGMA table_info(projects)')}
+            if 'department_id' not in project_columns:
+                connection.execute('ALTER TABLE projects ADD COLUMN department_id INTEGER REFERENCES departments(id)')
+                connection.execute('''
+                    UPDATE projects SET department_id = (SELECT department_id FROM employees WHERE id = projects.owner_id)
+                ''')
+            connection.execute('CREATE INDEX IF NOT EXISTS idx_projects_department ON projects(department_id)')
+            mode = connection.execute("SELECT value FROM settings WHERE key = 'mode'").fetchone()
+            if mode is None:
+                if demo:
+                    seed(connection)
+                connection.execute('INSERT INTO settings VALUES (?, ?)', ('mode', 'demo' if demo else 'empty'))
+            expand_demo(connection, date.today())
+
+    def add_first_hr_lead(self, name, email, today):
+        with self.connect(write=True) as connection:
+            if connection.execute('SELECT 1 FROM employees LIMIT 1').fetchone():
+                raise ValueError('This workspace already has an employee roster.')
+            connection.execute('INSERT INTO departments (name) VALUES (?) ON CONFLICT(name) DO NOTHING', (HR_DEPARTMENT,))
+            connection.execute('''
+                INSERT INTO employees (name, email, department_id, title, job_function, job_level, joined_on)
+                SELECT ?, ?, id, 'VP of Human Resources', 'People Operations', 'VP', ? FROM departments WHERE name = ?
+            ''', (name, email, today, HR_DEPARTMENT))
+
+    def all(self, sql, params=()):
+        with self.connect() as connection:
+            return [dict(row) for row in connection.execute(sql, params)]
+
+    def one(self, sql, params=()):
+        with self.connect() as connection:
+            row = connection.execute(sql, params).fetchone()
+            return dict(row) if row is not None else None
+
+    def execute(self, sql, params=()):
+        with self.connect(write=True) as connection:
+            return connection.execute(sql, params).rowcount
+
+    def revision(self):
+        row = self.one("SELECT value FROM settings WHERE key = 'workspace_revision'")
+        return int(row['value']) if row else 0
+
+    def employees(self):
+        return self.all('''
+            SELECT e.*, d.name AS department, COALESCE(NULLIF(d.display_name, ''), d.name) AS department_label FROM employees e
+            JOIN departments d ON d.id = e.department_id ORDER BY e.name COLLATE NOCASE, e.id
+        ''')
+
+    def save_department(self, name, department_id=None):
+        with self.connect(write=True) as connection:
+            duplicate = connection.execute('''
+                SELECT 1 FROM departments WHERE (? IS NULL OR id <> ?)
+                  AND (name = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE)
+            ''', (department_id, department_id, name, name)).fetchone()
+            if duplicate:
+                raise ValueError('That department name is already in use.')
+            if department_id is None:
+                connection.execute('INSERT INTO departments (name) VALUES (?)', (name,))
+            elif not connection.execute('UPDATE departments SET display_name = ? WHERE id = ?', (name, department_id)).rowcount:
+                raise ValueError('This department is no longer available.')
+
+    def departments(self):
+        return self.all("SELECT id, COALESCE(NULLIF(display_name, ''), name) AS label FROM departments ORDER BY label COLLATE NOCASE")
+
+    @staticmethod
+    def check_leave_dates(connection, employee_id, start, end, request_id=None):
+        if end < start:
+            raise ValueError('The last day must be on or after the first day.')
+        overlap = connection.execute('''
+            SELECT 1 FROM leave_requests WHERE employee_id = ? AND status <> 'Rejected'
+            AND start_on <= ? AND end_on >= ? AND (? IS NULL OR id <> ?)
+        ''', (employee_id, end, start, request_id, request_id)).fetchone()
+        if overlap:
+            raise ValueError('This employee already has a request covering part of those dates.')
+
+    def request_leave(self, employee_id, start, end, category, reason):
+        with self.connect(write=True) as connection:
+            self.check_leave_dates(connection, employee_id, start, end)
+            connection.execute('''
+                INSERT INTO leave_requests (employee_id, start_on, end_on, category, reason)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (employee_id, start, end, category, reason))
+
+    def update_leave(self, request_id, employee_scope, start, end, category, reason):
+        with self.connect(write=True) as connection:
+            request = connection.execute('''
+                SELECT employee_id FROM leave_requests WHERE id = ? AND status = 'Pending'
+                AND (? IS NULL OR employee_id = ?)
+            ''', (request_id, employee_scope, employee_scope)).fetchone()
+            if request is None:
+                raise ValueError('Choose a pending leave request you can edit.')
+            self.check_leave_dates(connection, request['employee_id'], start, end, request_id)
+            connection.execute('''
+                UPDATE leave_requests SET start_on = ?, end_on = ?, category = ?, reason = ? WHERE id = ?
+            ''', (start, end, category, reason, request_id))
+
+    def reopen_leave(self, request_id):
+        with self.connect(write=True) as connection:
+            request = connection.execute('''
+                SELECT employee_id, start_on, end_on FROM leave_requests WHERE id = ? AND status <> 'Pending'
+            ''', (request_id,)).fetchone()
+            if request is None:
+                raise ValueError('Choose a reviewed leave request.')
+            self.check_leave_dates(connection, request['employee_id'], request['start_on'], request['end_on'], request_id)
+            connection.execute("UPDATE leave_requests SET status = 'Pending' WHERE id = ?", (request_id,))
+
+    def review_leave(self, request_id, decision):
+        if decision not in ('Approved', 'Rejected'):
+            raise ValueError('Choose Approved or Rejected for the leave request.')
+        updated = self.execute('''
+            UPDATE leave_requests SET status = ? WHERE id = ? AND status = 'Pending'
+        ''', (decision, request_id))
+        if not updated:
+            raise ValueError('This leave request has already been reviewed.')
+
+    def update_lead(self, lead_id, company, contact, email, owner_id, value, stage, actor_id=None, department_id=None):
+        with self.connect(write=True) as connection:
+            lead = connection.execute('''
+                SELECT l.* FROM leads l JOIN employees e ON e.id = l.owner_id
+                WHERE l.id = ? AND (? IS NULL OR e.department_id = ?)
+            ''', (lead_id, department_id, department_id)).fetchone()
+            if lead is None:
+                raise ValueError('This lead is no longer available.')
+            if actor_id is not None and (lead['owner_id'] != actor_id or owner_id != actor_id):
+                raise ValueError('This lead is outside your assigned pipeline.')
+            if department_id is not None and not connection.execute('''
+                SELECT 1 FROM employees WHERE id = ? AND department_id = ? AND (status = 'Active' OR id = ?)
+            ''', (owner_id, department_id, lead['owner_id'])).fetchone():
+                raise ValueError('Choose a lead owner from this department.')
+            closed_on = None
+            customer_id = lead['customer_id'] if lead['company'].casefold() == company.casefold() else None
+            if stage in ('Won', 'Lost'):
+                closed_on = lead['closed_on'] if lead['stage'] == stage else date.today()
+            if stage == 'Won' and customer_id is None:
+                connection.execute('''
+                    INSERT INTO customers (company, contact, email) VALUES (?, ?, ?)
+                    ON CONFLICT(company) DO NOTHING
+                ''', (company, contact, email))
+                customer_id = connection.execute(
+                    'SELECT id FROM customers WHERE company = ?', (company,)
+                ).fetchone()['id']
+            connection.execute('''
+                UPDATE leads SET company = ?, contact = ?, email = ?, owner_id = ?, value = ?,
+                stage = ?, closed_on = ?, customer_id = ? WHERE id = ?
+            ''', (company, contact, email, owner_id, value, stage, closed_on, customer_id, lead_id))
+
+    def add_payroll(self, employee_id, period, amounts):
+        if sum(amounts[:3]) < sum(amounts[3:]):
+            raise ValueError('Total deductions cannot exceed gross pay.')
+        with self.connect(write=True) as connection:
+            employee = connection.execute('''
+                SELECT e.name, COALESCE(NULLIF(d.display_name, ''), d.name) AS department FROM employees e
+                JOIN departments d ON d.id = e.department_id WHERE e.id = ?
+            ''', (employee_id,)).fetchone()
+            existing = connection.execute(
+                'SELECT paid_on FROM payroll WHERE employee_id = ? AND period = ?', (employee_id, period)
+            ).fetchone()
+            if existing and existing['paid_on']:
+                raise ValueError('This payslip was marked paid and is locked.')
+            connection.execute('''
+                INSERT INTO payroll (employee_id, period, employee_name, department_name,
+                                     basic, hra, allowances, pf, tax, other)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(employee_id, period) DO UPDATE SET
+                    employee_name = excluded.employee_name, department_name = excluded.department_name,
+                    basic = excluded.basic, hra = excluded.hra, allowances = excluded.allowances,
+                    pf = excluded.pf, tax = excluded.tax, other = excluded.other
+            ''', (employee_id, period, employee['name'], employee['department'], *amounts))
+
+    def complete_payroll(self, payroll_id, period, paid_on):
+        changed = self.execute('''
+            UPDATE payroll SET paid_on = ? WHERE id = ? AND period = ? AND paid_on IS NULL
+        ''', (paid_on, payroll_id, period))
+        if not changed:
+            raise ValueError('This payslip is already completed or is unavailable for the selected month.')
+
+    def reopen_payroll(self, payroll_id, period, paid_on):
+        changed = self.execute('UPDATE payroll SET paid_on = NULL WHERE id = ? AND period = ? AND paid_on = ?',
+                               (payroll_id, period, paid_on))
+        if not changed:
+            raise ValueError('This payslip was already reopened or has changed. Select it again.')
+
+    def projects(self, department_id=None):
+        return self.all('''
+            SELECT p.*, e.name AS owner, c.company, COUNT(t.id) AS total_tasks,
+                   COUNT(CASE WHEN t.status = 'Done' THEN 1 END) AS done_tasks
+            FROM projects p JOIN employees e ON e.id = p.owner_id
+            LEFT JOIN customers c ON c.id = p.customer_id LEFT JOIN tasks t ON t.project_id = p.id
+            WHERE ? IS NULL OR p.department_id = ?
+            GROUP BY p.id ORDER BY p.due_on, p.id
+        ''', (department_id, department_id))

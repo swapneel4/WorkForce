@@ -1,0 +1,227 @@
+from base64 import b64encode
+from datetime import date
+from html import escape
+from pathlib import Path
+
+import streamlit as st
+
+from workforce.database import accounts, department_crm, projects as project_data, sessions
+from workforce.database.activity import activity_scope
+from workforce.database.store import Store
+from workforce.domain import crm_owner, is_executive, manages_hr, workspace_for
+from workforce.services.crm_functions import function_for, is_sales
+from workforce.services.reporting import crm_leads
+from workforce.ui.components import heading, table
+from workforce.views import crm, dashboard, employee_data, hr_dashboard, hrms, projects
+from workforce.workspace import database_path, open_workspace
+
+
+WORKSPACES = {
+    'CRM': (dashboard.crm_dashboard, crm.show, ':material/handshake:'),
+    'HRMS': (hr_dashboard.show, hrms.show, ':material/groups:'),
+}
+
+
+@st.cache_resource
+def initialize_department_crm(path):
+    department_crm.initialize(Store(path), date.today())
+
+
+@st.cache_data(show_spinner=False)
+def office_watermark_style():
+    photo = Path(__file__).parent / 'ui' / 'assets' / 'login-office.webp'
+    encoded = b64encode(photo.read_bytes()).decode('ascii')
+    return f'.stApp {{ --wf-office-image: url("data:image/webp;base64,{encoded}"); }}'
+
+
+def brand():
+    st.html('''<div class="wf-brand">
+        <div class="wf-brand-mark" aria-hidden="true"><span class="wf-brand-glyph"></span></div>
+        <strong>Work<span>Force</span></strong>
+    </div>''')
+
+
+def select_page(page):
+    st.session_state['page'] = page
+
+
+def employee_picker(module, people):
+    groups = {}
+    for person in people:
+        elevated = is_executive(person) if module == 'CRM' else manages_hr(person)
+        access = 'Manager access' if elevated else 'Employee access'
+        groups.setdefault((person['department_label'], access), []).append(person)
+    options = ['<option value="" selected disabled>Choose an employee</option>']
+    for (department, access), members in sorted(groups.items()):
+        options.append(f'<optgroup label="{escape(department)} · {escape(access)}">')
+        for person in members:
+            options.append(f'<option value="{escape(person["email"])}">{escape(person["name"])} · '
+                           f'{escape(person["title"])}</option>')
+        options.append('</optgroup>')
+    return f'<label>Employee<select name="username" autocomplete="username" required>{"".join(options)}</select></label>'
+
+
+def login_form(module, people=()):
+    label = 'CRM' if module == 'CRM' else 'HRM'
+    identity = employee_picker(module, people) if people else '''<label>Work email
+        <input type="email" name="username" autocomplete="username" maxlength="180" required>
+    </label>'''
+    st.html(f'''<form class="wf-auth-form" action="workforce/session/login" method="post">
+        <input type="hidden" name="module" value="{module}">
+        {identity}
+        <label>Password
+            <input type="password" name="password" autocomplete="current-password" maxlength="128" required>
+        </label>
+        <label class="wf-remember"><input type="checkbox" name="remember" value="1" checked> Keep me signed in on this browser</label>
+        <button type="submit">Sign in to {label}</button>
+    </form>''')
+
+
+def login(store, company):
+    failed_module = st.query_params.get('login_error')
+    roster = accounts.login_roster(store)
+    with st.container(key='login-card'):
+        with st.container(key='login-intro'):
+            brand()
+            heading('Login', 'Sign in with your WorkForce account.')
+        crm_tab, hrm_tab = st.tabs(['CRM Login', 'HRM Login'], default='HRM Login' if failed_module == 'HRMS' else 'CRM Login')
+        for module, tab in (('CRM', crm_tab), ('HRMS', hrm_tab)):
+            with tab:
+                people = [person for person in roster if workspace_for(person['department']) == module]
+                sample_people = [person for person in people if person['sample_account']]
+                login_form(module, sample_people)
+                if sample_people and len(sample_people) < len(people):
+                    with st.expander('Sign in with work email'):
+                        login_form(module)
+                if failed_module == module:
+                    st.error('Sign-in failed. Check your employee account, password, and workspace.')
+        if company:
+            st.html(f'<div class="wf-login-dataset">{escape(company)}</div>')
+
+
+def sidebar(module, person, company, current):
+    with st.sidebar:
+        brand()
+        if company:
+            st.caption(company)
+        if module == 'CRM':
+            department = person['department']
+            label = person['department_label']
+            st.html(f'<div class="wf-sidebar-label">{escape(label.upper())} CRM</div>')
+            records_label = 'Sales CRM' if is_sales(department) else function_for(department).navigation
+            pages = [('Dashboard', f'{label} Dashboard', ':material/dashboard:'),
+                     ('CRM', records_label, WORKSPACES[module][2]), ('Projects', 'Projects', ':material/folder_open:')]
+        else:
+            st.html('<div class="wf-sidebar-label">HRM WORKSPACE</div>')
+            pages = [('Dashboard', 'HRM Dashboard', ':material/dashboard:'), ('HRMS', 'HRMS', WORKSPACES[module][2])]
+            pages.extend([('Employee Data', 'Employee Data', ':material/badge:'),
+                          ('Payroll', 'Payroll', ':material/payments:'),
+                          ('Projects', 'Projects', ':material/folder_open:')])
+        for name, title, icon in pages:
+            st.button(title, key=f'nav_{name}', icon=icon, width='stretch',
+                      type='primary' if name == current else 'tertiary', on_click=select_page, args=(name,))
+        with st.container(key='sidebar-account'):
+            st.html('''<form class="wf-sign-out" action="workforce/session/logout" method="post">
+                <button type="submit">Sign out</button>
+            </form>''')
+            elevated = is_executive(person) if module == 'CRM' else manages_hr(person)
+            access = 'Manager access' if elevated else 'Employee access'
+            initials = ''.join(part[0].upper() for part in person['name'].split()[:2])
+            st.html(f'''<div class="wf-persona">
+                <span class="wf-persona-avatar" aria-hidden="true">{escape(initials)}</span>
+                <div><strong>{escape(person['name'])}</strong><small>{escape(person['title'])} · {access}</small></div>
+            </div>''')
+
+
+def header(store, today, person, module, page):
+    sales = module == 'CRM' and is_sales(person['department'])
+    left, right = st.columns([3, 2], vertical_alignment='center')
+    search = ''
+    if page != 'Employee Data':
+        placeholder = 'Search employees…'
+        if module == 'CRM':
+            placeholder = 'Search leads…' if sales else 'Search department records…'
+        if page == 'Projects':
+            placeholder = 'Search projects or tasks…'
+        search = left.text_input('Search', placeholder=placeholder,
+                                 label_visibility='collapsed', max_chars=100, key='global_search').strip()
+    with right:
+        st.html(f'<time class="wf-header-date" datetime="{today.isoformat()}">{today:%d %b %Y}</time>')
+    st.html('<hr class="wf-divider">')
+    if not search:
+        return
+    if len(search) < 2:
+        st.caption('Type at least two characters to search.')
+        return
+    query = search.casefold()
+    if page == 'Projects':
+        records = project_data.search_records(store, person)
+    elif sales:
+        records = [{'title': row['company'], 'detail': row['stage']} for row in
+                   crm_leads(store, person['department_id'], crm_owner(person))]
+    elif module == 'CRM':
+        records = [{'title': row['title'], 'detail': f"{row['category']} · {row['status']} · {row['counterparty']}"}
+                   for row in department_crm.records_for(store, person)]
+    else:
+        records = store.all('SELECT name AS title, title AS detail FROM employees ORDER BY name')
+    matches = [row for row in records if query in f"{row['title']} {row['detail']}".casefold()]
+    with st.expander(f'Search results · {len(matches)} matches', expanded=True):
+        table(matches[:25], {'title': 'Record', 'detail': 'Details'}, 'No matching records.')
+        if len(matches) > 25:
+            st.caption('Showing the first 25 matches. Refine your search to narrow the results.')
+
+
+@st.fragment(run_every=2.0)
+def refresh_dashboard(store, revision, rendered_day, session, token):
+    if store.revision() != revision or date.today() != rendered_day or sessions.lookup(store, token) != session:
+        st.rerun()
+
+
+def main():
+    st.set_page_config(page_title='WorkForce', page_icon='💼', layout='wide', initial_sidebar_state='auto')
+    css = (Path(__file__).parent / 'ui' / 'styles.css').read_text(encoding='utf-8')
+    st.html(f'<style>{css}\n{office_watermark_style()}</style>')
+    try:
+        store = open_workspace()
+    except ValueError as error:
+        st.error(str(error))
+        return
+    today = date.today()
+    revision = store.revision()
+    dataset = store.one("SELECT value FROM settings WHERE key = 'dataset'")
+    company = dataset['value'].partition(' · ')[0] if dataset else None
+    token = st.context.cookies.get(sessions.COOKIE_NAME)
+    session = sessions.lookup(store, token)
+    person = accounts.session_employee(store, session) if session and session[0] in WORKSPACES else None
+    if person is None:
+        for key in ('page', 'global_search', 'notice'):
+            st.session_state.pop(key, None)
+        login(store, company)
+        return
+    module = session[0]
+    page = st.session_state.get('page', 'Dashboard')
+    extra_pages = ('Projects',) if module == 'CRM' else ('Employee Data', 'Payroll', 'Projects')
+    if page not in ('Dashboard', module, *extra_pages):
+        page = 'Dashboard'
+    if module == 'CRM' and not is_sales(person['department']):
+        initialize_department_crm(str(database_path()))
+    sidebar(module, person, company, page)
+    header(store, today, person, module, page)
+    notice = st.session_state.pop('notice', None)
+    if notice:
+        st.success(notice)
+
+    with activity_scope(module, person, page):
+        if page == 'Payroll':
+            hrms.show_payroll(store, today, person)
+        elif page == 'Employee Data':
+            employee_data.show(store, person)
+        elif page == 'Projects':
+            projects.show(store, today, person)
+        elif page == 'Dashboard':
+            with st.container(key='workspace-dashboard'):
+                WORKSPACES[module][0](store, today, person)
+                dashboard.activity_and_projects(store, today, person, module)
+                refresh_dashboard(store, revision, today, session, token)
+        else:
+            WORKSPACES[module][1](store, today, person)
