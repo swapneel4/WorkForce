@@ -6,6 +6,8 @@ This is the cloud edition of the WorkForce college project. It creates its own f
 
 The hosted sign-in lasts for the active Streamlit tab session. Reloading or reopening the app can require signing in again.
 
+The fictional dataset covers all 11 departments. CRM has linked partners, project milestones and approval decisions. HRM has reporting lines, leave requests, attendance corrections, checklists, salary structures and six months of payroll examples. Select the next pay month in **Payroll → Prepare** to try payslip generation and deduction review.
+
 The CRM sidebar includes the existing department dashboard, Work Queue, Department Records, Approvals, Projects & Tasks, Contacts & Partners, and Reports & Activity. Employees and managers see their assigned work. VPs and CXOs review records and assign work across their own department.
 
 In Finance, save an invoice or expense claim under **Department Records**. Once the Finance VP or CFO approves it under **Approvals**, open the same record to log a partial or full payment. Its balance, dashboard figures, and history reflect the saved payment.

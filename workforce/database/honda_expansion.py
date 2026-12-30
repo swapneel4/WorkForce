@@ -2,6 +2,8 @@ from datetime import timedelta
 
 from workforce.database.department_crm import seed as seed_department_records
 from workforce.database.honda import DEPARTMENTS, seed_hr_activity
+from workforce.database.honda_crm_examples import seed_crm_examples
+from workforce.database.honda_hr_examples import seed_hr_examples
 from workforce.domain import HR_DEPARTMENT
 
 
@@ -136,6 +138,26 @@ def expand_demo(connection, today):
     if not connection.execute("SELECT 1 FROM settings WHERE key = 'honda_department_portfolios_v1'").fetchone():
         add_department_portfolios(connection, today)
         connection.execute("INSERT INTO settings VALUES ('honda_department_portfolios_v1', '1')")
+    if not connection.execute("SELECT 1 FROM settings WHERE key = 'department_crm_seeded'").fetchone():
+        seed_department_records(connection, today)
+        connection.execute("INSERT INTO settings VALUES ('department_crm_seeded', '1')")
+    if not connection.execute("SELECT 1 FROM settings WHERE key = 'honda_workspace_examples_v1'").fetchone():
+        mode = connection.execute("SELECT value FROM settings WHERE key = 'mode'").fetchone()
+        if mode and mode['value'] == 'demo':
+            seed_workspace_examples(connection, today)
+            connection.execute("INSERT INTO settings VALUES ('honda_workspace_examples_v1', '1')")
+
+
+def seed_workspace_examples(connection, today):
+    people = connection.execute('''
+        SELECT e.*, d.name AS department FROM employees e JOIN departments d ON e.department_id = d.id
+        WHERE e.status = 'Active' AND e.email LIKE '%@honda-demo.example' ORDER BY d.id, e.id
+    ''')
+    departments = {}
+    for person in people:
+        departments.setdefault(person['department'].casefold(), []).append(person)
+    seed_crm_examples(connection, departments, today)
+    seed_hr_examples(connection, departments, today)
 
 
 def expand_roster(connection, today):

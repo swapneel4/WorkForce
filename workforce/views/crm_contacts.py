@@ -5,25 +5,15 @@ import streamlit as st
 from workforce.database import crm_operations as data
 from workforce.database.department_crm import records_for
 from workforce.domain import crm_owner, is_executive
-from workforce.services.crm_functions import function_for, is_sales
+from workforce.services.crm_functions import contact_types, function_for, is_sales
 from workforce.services.reporting import crm_leads
 from workforce.ui.components import choose, cleaned, email_address, heading, save, table
 from workforce.views.crm import customers_view
 
 
-_TYPES = {
-    'sales': ('Customer', 'Dealer', 'Partner'),
-    'finance': ('Vendor', 'Customer', 'Internal team'),
-    'marketing': ('Media partner', 'Dealer', 'Agency'),
-    'supply chain': ('Supplier', 'Logistics partner', 'Internal team'),
-    'customer service': ('Customer', 'Dealership', 'Service partner'),
-    'information technology': ('Vendor', 'System owner', 'Internal team'),
-}
-
-
 def contact_form(store, person, row=None, prefill=''):
     values = row or {}
-    kinds = _TYPES.get(person['department'].casefold(), ('Partner', 'Vendor', 'Internal team'))
+    kinds = contact_types(person['department'])
     current_kind = values.get('kind', kinds[0])
     if current_kind not in kinds:
         kinds = (*kinds, current_kind)

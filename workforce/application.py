@@ -7,14 +7,13 @@ import streamlit as st
 
 from workforce.database import accounts, department_crm, projects as project_data, sessions
 from workforce.database.activity import activity_scope
-from workforce.database.store import Store
 from workforce.domain import crm_owner, is_executive, manages_hr, workspace_for
 from workforce.services.crm_functions import is_sales
 from workforce.services.reporting import crm_leads
 from workforce.ui.components import heading, table
 from workforce.views import (crm, crm_approvals, crm_contacts, crm_queue, crm_reports, dashboard, employee_data,
                              hr_dashboard, hr_inbox, hr_lifecycle, hr_reports, hr_time, payroll, projects)
-from workforce.workspace import database_path, open_workspace
+from workforce.workspace import open_workspace
 
 
 DASHBOARDS = {
@@ -38,11 +37,6 @@ HR_PAGES = {
     'Reports & Activity': (hr_reports.show, ':material/monitoring:'),
 }
 HOSTED_SESSION_KEY = 'workforce_hosted_session'
-
-
-@st.cache_resource
-def initialize_department_crm(path):
-    department_crm.initialize(Store(path), date.today())
 
 
 @st.cache_data(show_spinner=False)
@@ -274,8 +268,6 @@ def main(*, hosted=False):
     if page not in valid_pages:
         page = 'Dashboard'
     st.session_state['page'] = page
-    if module == 'CRM' and not is_sales(person['department']):
-        initialize_department_crm(str(database_path()))
     sidebar(module, person, company, page, hosted_store=store if hosted else None)
     header(store, today, person, module, page)
     notice = st.session_state.pop('notice', None)

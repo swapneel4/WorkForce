@@ -40,5 +40,5 @@ def recent_changes(store, module, person, team_access):
         SELECT a.summary, a.page, a.saved_at, e.name FROM workspace_activity a
         JOIN employees e ON e.id = a.actor_id
         WHERE a.module = ? AND (? IS NULL OR a.department_id = ?) AND (? IS NULL OR a.actor_id = ?)
-        ORDER BY a.id DESC LIMIT 10
+        ORDER BY a.saved_at DESC, a.id DESC LIMIT 10
     ''', (module, department, department, employee, employee))

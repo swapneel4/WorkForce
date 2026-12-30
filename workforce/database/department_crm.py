@@ -1,5 +1,4 @@
 from datetime import timedelta
-from pathlib import Path
 
 from workforce.database.crm_operations import add_approval, approval_pending, crm_actor, record_event, scoped_record
 from workforce.domain import crm_owner
@@ -35,18 +34,6 @@ DEMO_ITEMS = {
                    ('Dealer onboarding request', 'Dealer operations'), ('Daily reporting improvement', 'Operations reporting'),
                    ('Inventory handoff review', 'Finished vehicles')),
 }
-
-
-def initialize(store, today):
-    with store.connect() as connection:
-        connection.executescript(Path(__file__).with_name('function_crm.sql').read_text(encoding='utf-8'))
-    with store.connect(write=True) as connection:
-        if connection.execute("SELECT 1 FROM settings WHERE key = 'department_crm_seeded'").fetchone():
-            return
-        dataset = connection.execute("SELECT value FROM settings WHERE key = 'dataset'").fetchone()
-        if dataset and dataset['value'].startswith('Honda India'):
-            seed(connection, today)
-        connection.execute("INSERT INTO settings VALUES ('department_crm_seeded', '1')")
 
 
 def seed(connection, today, new_employees=None):
