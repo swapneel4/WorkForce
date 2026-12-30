@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
+from workforce.database import payroll as payroll_data
 from workforce.database.activity import record_change
 from workforce.database.honda import DEPARTMENTS, seed
 from workforce.database.honda_expansion import expand_demo
@@ -38,6 +39,7 @@ class Store:
         with self.connect() as connection:
             connection.executescript((Path(__file__).with_name('schema.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('hrms.sql')).read_text(encoding='utf-8'))
+            connection.executescript((Path(__file__).with_name('payroll.sql')).read_text(encoding='utf-8'))
         with self.connect(write=True) as connection:
             department_columns = {row['name'] for row in connection.execute('PRAGMA table_info(departments)')}
             if 'display_name' not in department_columns:
@@ -58,6 +60,13 @@ class Store:
             leave_columns = {row['name'] for row in connection.execute('PRAGMA table_info(leave_requests)')}
             if 'requested_at' not in leave_columns:
                 connection.execute('ALTER TABLE leave_requests ADD COLUMN requested_at TEXT')
+            payroll_columns = {row['name'] for row in connection.execute('PRAGMA table_info(payroll)')}
+            if 'payment_method' not in payroll_columns:
+                connection.execute("ALTER TABLE payroll ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
+            if 'payment_reference' not in payroll_columns:
+                connection.execute("ALTER TABLE payroll ADD COLUMN payment_reference TEXT NOT NULL DEFAULT ''")
+            if 'version' not in payroll_columns:
+                connection.execute('ALTER TABLE payroll ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
             project_columns = {row['name'] for row in connection.execute('PRAGMA table_info(projects)')}
             if 'department_id' not in project_columns:
                 connection.execute('ALTER TABLE projects ADD COLUMN department_id INTEGER REFERENCES departments(id)')
@@ -219,41 +228,18 @@ class Store:
                 stage = ?, closed_on = ?, customer_id = ? WHERE id = ?
             ''', (company, contact, email, owner_id, value, stage, closed_on, customer_id, lead_id))
 
-    def add_payroll(self, employee_id, period, amounts, *, paid_on=None):
-        if sum(amounts[:3]) < sum(amounts[3:]):
-            raise ValueError('Total deductions cannot exceed gross pay.')
-        with self.connect(write=True) as connection:
-            employee = connection.execute('''
-                SELECT e.name, COALESCE(NULLIF(d.display_name, ''), d.name) AS department FROM employees e
-                JOIN departments d ON d.id = e.department_id WHERE e.id = ?
-            ''', (employee_id,)).fetchone()
-            existing = connection.execute(
-                'SELECT paid_on FROM payroll WHERE employee_id = ? AND period = ?', (employee_id, period)
-            ).fetchone()
-            if existing and existing['paid_on']:
-                raise ValueError('This payslip was marked paid and is locked.')
-            connection.execute('''
-                INSERT INTO payroll (employee_id, period, employee_name, department_name,
-                                     basic, hra, allowances, pf, tax, other, paid_on)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(employee_id, period) DO UPDATE SET
-                    employee_name = excluded.employee_name, department_name = excluded.department_name,
-                    basic = excluded.basic, hra = excluded.hra, allowances = excluded.allowances,
-                    pf = excluded.pf, tax = excluded.tax, other = excluded.other, paid_on = excluded.paid_on
-            ''', (employee_id, period, employee['name'], employee['department'], *amounts, paid_on))
+    def add_payroll(self, employee_id, period, amounts, *, paid_on=None, actor_id=None, expected_version=None,
+                    method='', reference=''):
+        payroll_data.save_payslip(self, employee_id, period, amounts, paid_on=paid_on, actor_id=actor_id,
+                                  expected_version=expected_version, method=method, reference=reference)
 
-    def complete_payroll(self, payroll_id, period, paid_on):
-        changed = self.execute('''
-            UPDATE payroll SET paid_on = ? WHERE id = ? AND period = ? AND paid_on IS NULL
-        ''', (paid_on, payroll_id, period))
-        if not changed:
-            raise ValueError('This payslip is already completed or is unavailable for the selected month.')
+    def complete_payroll(self, payroll_id, period, paid_on, *, actor_id=None, expected_version=None, method='', reference=''):
+        payroll_data.complete_payment(self, payroll_id, period, paid_on, actor_id=actor_id,
+                                      expected_version=expected_version, method=method, reference=reference)
 
-    def reopen_payroll(self, payroll_id, period, paid_on):
-        changed = self.execute('UPDATE payroll SET paid_on = NULL WHERE id = ? AND period = ? AND paid_on = ?',
-                               (payroll_id, period, paid_on))
-        if not changed:
-            raise ValueError('This payslip was already reopened or has changed. Select it again.')
+    def reopen_payroll(self, payroll_id, period, paid_on, *, actor_id=None, expected_version=None, reason=''):
+        payroll_data.reopen_payslip(self, payroll_id, period, paid_on, actor_id=actor_id,
+                                    expected_version=expected_version, reason=reason)
 
     def projects(self, department_id=None):
         return self.all('''

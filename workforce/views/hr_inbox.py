@@ -100,7 +100,8 @@ def show(store, today, actor):
         ('Attendance corrections', len(pending_attendance), 'Requests to review', '↗'),
         ('Payroll exceptions', len(exceptions), month.strftime('%B %Y'), '₹'),
     ])
-    leave_tab, attendance_tab, payroll_tab = st.tabs(['Leave approvals', 'Attendance corrections', 'Payroll exceptions'])
+    leave_tab, attendance_tab, payroll_tab = st.tabs(['Leave approvals', 'Attendance corrections', 'Payroll exceptions'],
+                                                    default=st.session_state.get('hr_inbox_tab', 'Leave approvals'))
     with leave_tab:
         leave_review(store, today, actor, pending_leave)
     with attendance_tab:

@@ -141,6 +141,9 @@ CREATE TABLE IF NOT EXISTS payroll (
     deductions INTEGER GENERATED ALWAYS AS (pf + tax + other) STORED,
     net INTEGER GENERATED ALWAYS AS (gross - deductions) STORED CHECK (net >= 0),
     paid_on TEXT,
+    payment_method TEXT NOT NULL DEFAULT '',
+    payment_reference TEXT NOT NULL DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1,
     UNIQUE (employee_id, period)
 );
 

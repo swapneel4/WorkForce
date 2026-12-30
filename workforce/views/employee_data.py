@@ -7,6 +7,7 @@ from workforce.database.hr_records import leave_balances, lifecycle_cases
 from workforce.domain import JOB_LEVELS, manages_hr
 from workforce.ui.components import choose, heading, rupees, save, table
 from workforce.views.hr_people_forms import department_directory, employee_form
+from workforce.views.payroll_prepare import salary_profile
 
 
 def matches(row, terms):
@@ -83,6 +84,7 @@ def profile_editor(store, actor, employee, departments, employees):
 def show(store, today, actor):
     heading('People', 'Employee directory, reporting relationships and employment history.')
     leader = manages_hr(actor)
+    focus = st.session_state.get('people_focus', {}) if leader else {}
     department_records = store.departments() if leader else []
     employees = store.employees() if leader else []
     if leader:
@@ -111,13 +113,16 @@ def show(store, today, actor):
         'latest_gross': 'Latest gross pay'}, 'No employees match your search.')
     if visible:
         selected = choose('Open employee profile', visible, lambda row: f"{row['name']} · {row['code']}",
-                          key='employee_data_profile', selected=actor['id'])
-        employee = next(row for row in visible if row['id'] == selected)
+                          key='employee_data_profile', selected=focus.get('employee_id', actor['id']))
+        employee = next((row for row in visible if row['id'] == selected), None)
+        if employee is None:
+            return
         st.subheader(employee['name'], anchor=False)
         if employee['account_status'] is None:
             profile_overview(employee)
             return
-        overview, time, pay, history = st.tabs(['Overview', 'Time and leave', 'Compensation', 'History'])
+        overview, time, pay, history = st.tabs(['Overview', 'Time and leave', 'Compensation', 'History'],
+                                              default='Compensation' if focus else 'Overview')
         with overview:
             profile_overview(employee)
             cases = [row for row in lifecycle_cases(store, actor) if row['employee_id'] == selected]
@@ -136,6 +141,7 @@ def show(store, today, actor):
                                    (selected,))
             table(attendance, {'day': 'Date', 'status': 'Attendance'}, 'No attendance records.')
         with pay:
+            salary_profile(store, actor, employee, today, initial_month=focus.get('month') if selected == focus.get('employee_id') else None)
             profile_payroll(store, actor, employee)
         with history:
             table(records.employment_history(store, actor, selected),

@@ -8,6 +8,6 @@ The hosted sign-in lasts for the active Streamlit tab session. Reloading or reop
 
 The HRM sidebar includes the Dashboard, HR Inbox, People, Time & Leave, Payroll, Onboarding & Offboarding, and Reports & Activity. HR staff can work with their own requests, payslips, and assigned tasks. HR leadership can review and manage company records.
 
-The VP of HR or CHRO can complete a pending payslip from **Payroll → View or download payslip**, or save edited amounts and complete it from **Prepare or update a payslip**.
+The VP of HR or CHRO can set effective-month salary structures under **People → Compensation**, review exceptions and generate missing payslips under **Payroll → Prepare**, and record payments through the **Salary register**. Payslips are available as PDF downloads. The register records payment details and correction history, and **Reports** provides monthly totals.
 
 Deploy `app.py` on Streamlit Community Cloud using Python 3.12. The app initializes a new SQLite database when its local files are reset. Keep the cloud workspace limited to fictional records.

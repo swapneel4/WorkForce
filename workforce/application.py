@@ -53,6 +53,10 @@ def brand():
 
 def select_page(page):
     st.session_state['page'] = page
+    if page == 'People':
+        st.session_state.pop('people_focus', None)
+    if page == 'HR Inbox':
+        st.session_state.pop('hr_inbox_tab', None)
     if page == 'Onboarding & Offboarding':
         st.session_state.pop('hr_lifecycle_tab', None)
     if page == 'Payroll':
@@ -244,7 +248,8 @@ def main(*, hosted=False):
     session = sessions.lookup(store, token)
     person = accounts.session_employee(store, session) if session and session[0] in DASHBOARDS else None
     if person is None:
-        for key in ('page', 'global_search', 'notice', 'hr_lifecycle_tab', 'payroll_open_section', 'payroll_focus', HOSTED_SESSION_KEY):
+        for key in ('page', 'global_search', 'notice', 'hr_lifecycle_tab', 'hr_inbox_tab', 'people_focus',
+                    'payroll_open_section', 'payroll_focus', HOSTED_SESSION_KEY):
             st.session_state.pop(key, None)
         login(store, company, hosted=hosted)
         return
