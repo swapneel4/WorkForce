@@ -33,7 +33,7 @@ tr:last-child{{background:#eaf2ff;font-weight:bold}} @media print{{body{{margin:
 <tbody>{breakdown}</tbody></table></body></html>'''
 
 
-def editor(store, employees, period):
+def editor(store, employees, period, today):
     if not employees:
         st.info('Add an employee in HRMS before generating payroll.')
         return
@@ -44,6 +44,8 @@ def editor(store, employees, period):
             st.info('This payslip is completed. Reopen it for correction to edit the amounts.')
             return
         row = existing or {}
+        if existing:
+            st.caption('Status · Pending payment')
         st.caption('Enter the salary components and deductions for this pay period in rupees.')
         with st.form(f'payroll_form_{employee}_{period}'):
             first = st.columns(3)
@@ -51,28 +53,39 @@ def editor(store, employees, period):
             amounts = [column.number_input(label, min_value=0.0, max_value=10_000_000.0,
                                            value=row.get(key, 0) / 100, step=100.0, format='%.2f')
                        for column, (key, label) in zip(first + second, COMPONENTS.items())]
-            if st.form_submit_button('Generate payslip' if not existing else 'Save payslip changes', type='primary'):
-                save(lambda: store.add_payroll(employee, period, tuple(map(paise, amounts))), 'Payslip saved.')
+            saved = st.form_submit_button('Save payslip changes' if existing else 'Generate payslip', type='primary')
+            completed = existing is not None and st.form_submit_button('Save and mark as completed', icon=':material/check_circle:')
+            if saved or completed:
+                paid_on = today if completed else None
+                message = 'Payslip saved and marked as completed.' if completed else 'Payslip saved.'
+                save(lambda: store.add_payroll(employee, period, tuple(map(paise, amounts)), paid_on=paid_on), message)
 
 
-def payslips(rows, manager_access):
+def payslips(store, rows, manager_access, today):
     if not rows:
         return
     with st.expander('View or download payslip', expanded=not manager_access, icon=':material/download:'):
         row = rows[0]
         if manager_access:
-            slip_id = choose('Payslip', rows, lambda row: f"{row['employee_name']} · WF-{row['employee_id']:04d}")
+            slip_id = choose('Payslip', rows,
+                             lambda row: f"{row['employee_name']} · WF-{row['employee_id']:04d} · {row['status']}",
+                             key=f"view_payroll_{row['period']}", placeholder='Choose a payslip')
+            if slip_id is None:
+                return
             row = next(item for item in rows if item['id'] == slip_id)
+        if row['paid_on']:
+            st.success(f"Completed · Paid on {row['paid_on']}")
+        else:
+            st.caption('Pending payment')
+            if manager_access and st.button('Mark as completed', key=f"complete_payslip_{row['id']}",
+                                            type='primary', icon=':material/check_circle:'):
+                save(lambda: store.complete_payroll(row['id'], row['period'], today), 'Payroll marked as completed.')
         left, middle, right = st.columns(3)
         left.metric('Gross pay', rupees(row['gross']))
         middle.metric('Deductions', rupees(row['deductions']))
         right.metric('Net pay', rupees(row['net']))
         table([{'item': label, 'amount': rupees(row[field])} for field, label in COMPONENTS.items()],
               {'item': 'Salary component', 'amount': 'Amount'})
-        if row['paid_on']:
-            st.success(f"Completed · Paid on {row['paid_on']}")
-        else:
-            st.caption('Pending payment')
         st.download_button('Download printable payslip', payslip_html(row).encode('utf-8'),
                            f"payslip-WF-{row['employee_id']:04d}-{row['period']}.html", 'text/html',
                            icon=':material/download:', on_click='ignore')
@@ -89,7 +102,7 @@ def show(store, today, employee_scope):
     if not manager_access:
         if not rows:
             st.info('You have no payslip for this month.')
-        payslips(rows, manager_access)
+        payslips(store, rows, manager_access, today)
         return
     rows = [{**row, 'status': 'Completed' if row['paid_on'] else 'Pending'} for row in rows]
     paid = [row for row in rows if row['paid_on']]
@@ -132,5 +145,5 @@ def show(store, today, employee_scope):
                 row = next(item for item in paid if item['id'] == selected)
                 save(lambda: store.reopen_payroll(selected, period, row['paid_on']),
                      f"Payroll reopened · WF-{row['employee_id']:04d} · {period} · prior payment date {row['paid_on']}.")
-    editor(store, store.employees(), period)
-    payslips(rows, manager_access)
+    editor(store, store.employees(), period, today)
+    payslips(store, rows, manager_access, today)

@@ -198,7 +198,7 @@ class Store:
                 stage = ?, closed_on = ?, customer_id = ? WHERE id = ?
             ''', (company, contact, email, owner_id, value, stage, closed_on, customer_id, lead_id))
 
-    def add_payroll(self, employee_id, period, amounts):
+    def add_payroll(self, employee_id, period, amounts, *, paid_on=None):
         if sum(amounts[:3]) < sum(amounts[3:]):
             raise ValueError('Total deductions cannot exceed gross pay.')
         with self.connect(write=True) as connection:
@@ -213,13 +213,13 @@ class Store:
                 raise ValueError('This payslip was marked paid and is locked.')
             connection.execute('''
                 INSERT INTO payroll (employee_id, period, employee_name, department_name,
-                                     basic, hra, allowances, pf, tax, other)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                     basic, hra, allowances, pf, tax, other, paid_on)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(employee_id, period) DO UPDATE SET
                     employee_name = excluded.employee_name, department_name = excluded.department_name,
                     basic = excluded.basic, hra = excluded.hra, allowances = excluded.allowances,
-                    pf = excluded.pf, tax = excluded.tax, other = excluded.other
-            ''', (employee_id, period, employee['name'], employee['department'], *amounts))
+                    pf = excluded.pf, tax = excluded.tax, other = excluded.other, paid_on = excluded.paid_on
+            ''', (employee_id, period, employee['name'], employee['department'], *amounts, paid_on))
 
     def complete_payroll(self, payroll_id, period, paid_on):
         changed = self.execute('''
