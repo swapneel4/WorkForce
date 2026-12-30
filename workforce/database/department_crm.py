@@ -1,7 +1,8 @@
 from datetime import timedelta
 from pathlib import Path
 
-from workforce.domain import crm_owner, workspace_for
+from workforce.database.crm_operations import add_approval, approval_pending, crm_actor, record_event, scoped_record
+from workforce.domain import crm_owner
 from workforce.services.crm_functions import FUNCTIONS, function_for
 
 
@@ -85,7 +86,9 @@ def seed(connection, today, new_employees=None):
 def records_for(store, person):
     scope = crm_owner(person)
     return store.all('''
-        SELECT r.*, e.name AS owner FROM crm_function_records r JOIN employees e ON e.id = r.owner_id
+        SELECT r.*, e.name AS owner, EXISTS(SELECT 1 FROM crm_approvals a WHERE a.record_id = r.id
+                    AND a.status = 'Pending') AS approval_pending
+        FROM crm_function_records r JOIN employees e ON e.id = r.owner_id
         WHERE r.department_id = ? AND (? IS NULL OR r.owner_id = ?) ORDER BY r.due_on, r.id
     ''', (person['department_id'], scope, scope))
 
@@ -96,24 +99,8 @@ def save_record(store, person, record_id, values, today):
     values = values.copy()
     if values['category'] not in function.types or values['status'] not in function.stages:
         raise ValueError('Choose a record type and status for this department.')
-    if function.payments:
-        amount, paid, status = values['amount'], values['paid_amount'], values['status']
-        if amount <= 0 or not 0 <= paid <= amount:
-            raise ValueError('Enter a positive invoice amount and a payment that does not exceed it.')
-        if paid and status == 'Rejected':
-            raise ValueError('An invoice with a payment cannot be marked rejected.')
-        if paid:
-            values['status'] = 'Paid' if paid == amount else 'Partially paid'
-        elif status in ('Paid', 'Partially paid'):
-            raise ValueError('Enter the amount paid to use a payment status.')
-
     with store.connect(write=True) as connection:
-        actor = connection.execute('''
-            SELECT e.*, d.name AS department FROM employees e JOIN departments d ON d.id = e.department_id
-            WHERE e.id = ? AND e.department_id = ? AND e.status = 'Active'
-        ''', (person['id'], department)).fetchone()
-        if actor is None or workspace_for(actor['department']) != 'CRM':
-            raise ValueError('This record is outside your department workspace.')
+        actor = crm_actor(connection, person)
         scope = crm_owner(actor)
         owner_id = values['owner_id']
         if scope is not None and owner_id != scope:
@@ -122,27 +109,59 @@ def save_record(store, person, record_id, values, today):
                                    (owner_id, department)).fetchone()
         if owner is None:
             raise ValueError('Choose an assignee from this department.')
-        current = None
-        if record_id is not None:
-            current = connection.execute('''
-                SELECT owner_id FROM crm_function_records WHERE id = ? AND department_id = ?
-                  AND (? IS NULL OR owner_id = ?)
-            ''', (record_id, department, scope, scope)).fetchone()
-            if current is None:
-                raise ValueError('This record is outside your department or assigned work.')
+        current = scoped_record(connection, actor, 'record', record_id) if record_id is not None else None
         if owner['status'] != 'Active' and (current is None or current['owner_id'] != owner_id):
             raise ValueError('Choose an active assignee.')
-        params = {**values, 'record_id': record_id, 'department': department, 'today': today}
+        contact_id = values.get('contact_id', current['contact_id'] if current is not None else None)
+        if contact_id is not None:
+            contact = connection.execute('''
+                SELECT c.name FROM crm_contacts c WHERE c.id = :contact AND c.department_id = :department
+                  AND (:scope IS NULL OR c.owner_id = :scope OR EXISTS (SELECT 1 FROM crm_function_records r
+                       WHERE r.contact_id = c.id AND r.department_id = :department AND r.owner_id = :scope))
+            ''', {'contact': contact_id, 'department': department, 'scope': scope}).fetchone()
+            if contact is None:
+                raise ValueError('Choose a contact available to this department and assignment.')
+            if not values['counterparty'] or current is None or current['contact_id'] != contact_id:
+                values['counterparty'] = contact['name']
+        material = ('title', 'category', 'counterparty', 'amount')
+        changed = current is not None and any(values[field] != current[field] for field in material)
+        waiting = current is not None and approval_pending(connection, 'record', record_id)
+        if waiting and (changed or values['status'] != current['status']):
+            raise ValueError('The record details and status are locked while approval is pending.')
+        request = False
+        paid = current['paid_amount'] if current is not None else 0
+        if function.payments:
+            if values['amount'] <= 0 or values['amount'] < paid:
+                raise ValueError('Enter a positive amount that covers payments already recorded.')
+            if values.get('paid_amount', paid) != paid:
+                raise ValueError('Record payments from the approved Finance record.')
+            if changed and paid:
+                raise ValueError('Keep the approved record details after recording a payment.')
+            request = current is None or (changed and current['status'] == 'Awaiting payment')
+            values['status'] = 'Pending approval' if request else current['status']
+        status = values['status']
+        previous_status = current['status'] if current is not None else None
+        closed_on = (current['closed_on'] if previous_status in function.closed else today) if status in function.closed else None
+        params = {**values, 'record_id': record_id, 'department': department, 'today': today,
+                  'closed_on': closed_on, 'contact_id': contact_id, 'paid_amount': paid}
         if current is None:
-            connection.execute('''
+            record_id = connection.execute('''
                 INSERT INTO crm_function_records (department_id, owner_id, title, category, counterparty, status,
-                                                  amount, paid_amount, due_on, notes, created_on)
+                                                  amount, paid_amount, due_on, notes, created_on, closed_on, contact_id)
                 VALUES (:department, :owner_id, :title, :category, :counterparty, :status,
-                        :amount, :paid_amount, :due_on, :notes, :today)
-            ''', params)
+                        :amount, :paid_amount, :due_on, :notes, :today, :closed_on, :contact_id)
+            ''', params).lastrowid
+            record_event(connection, actor, 'record', record_id, f'Record created · {status}')
         else:
             connection.execute('''
                 UPDATE crm_function_records SET owner_id = :owner_id, title = :title, category = :category,
                     counterparty = :counterparty, status = :status, amount = :amount, paid_amount = :paid_amount,
-                    due_on = :due_on, notes = :notes WHERE id = :record_id AND department_id = :department
+                    due_on = :due_on, notes = :notes, closed_on = :closed_on, contact_id = :contact_id
+                    WHERE id = :record_id AND department_id = :department
             ''', params)
+            summary = f'Status changed · {previous_status} → {status}' if previous_status != status else 'Record updated'
+            if current['owner_id'] != owner_id:
+                summary += ' · Assignee changed'
+            record_event(connection, actor, 'record', record_id, summary)
+        if request:
+            add_approval(connection, actor, 'record', record_id, f"Review {values['category'].lower()} before recording payment.")

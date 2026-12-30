@@ -5,6 +5,7 @@ from pathlib import Path
 
 from workforce.database import payroll as payroll_data
 from workforce.database.activity import record_change
+from workforce.database.crm_operations import approval_pending, crm_actor, record_event
 from workforce.database.honda import DEPARTMENTS, seed
 from workforce.database.honda_expansion import expand_demo
 from workforce.database.hr_records import check_leave_allowance, hr_actor, seed_hr_checklists, work_calendar
@@ -40,6 +41,8 @@ class Store:
             connection.executescript((Path(__file__).with_name('schema.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('hrms.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('payroll.sql')).read_text(encoding='utf-8'))
+            connection.executescript((Path(__file__).with_name('function_crm.sql')).read_text(encoding='utf-8'))
+            connection.executescript((Path(__file__).with_name('crm_workspace.sql')).read_text(encoding='utf-8'))
         with self.connect(write=True) as connection:
             department_columns = {row['name'] for row in connection.execute('PRAGMA table_info(departments)')}
             if 'display_name' not in department_columns:
@@ -67,6 +70,11 @@ class Store:
                 connection.execute("ALTER TABLE payroll ADD COLUMN payment_reference TEXT NOT NULL DEFAULT ''")
             if 'version' not in payroll_columns:
                 connection.execute('ALTER TABLE payroll ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
+            record_columns = {row['name'] for row in connection.execute('PRAGMA table_info(crm_function_records)')}
+            if 'closed_on' not in record_columns:
+                connection.execute('ALTER TABLE crm_function_records ADD COLUMN closed_on TEXT')
+            if 'contact_id' not in record_columns:
+                connection.execute('ALTER TABLE crm_function_records ADD COLUMN contact_id INTEGER REFERENCES crm_contacts(id)')
             project_columns = {row['name'] for row in connection.execute('PRAGMA table_info(projects)')}
             if 'department_id' not in project_columns:
                 connection.execute('ALTER TABLE projects ADD COLUMN department_id INTEGER REFERENCES departments(id)')
@@ -197,8 +205,10 @@ class Store:
         if not workdays:
             raise ValueError('Choose a date range with at least one working day.')
 
-    def update_lead(self, lead_id, company, contact, email, owner_id, value, stage, actor_id=None, department_id=None):
+    def update_lead(self, lead_id, company, contact, email, owner_id, value, stage, actor_id=None, department_id=None,
+                    person=None):
         with self.connect(write=True) as connection:
+            actor = crm_actor(connection, person) if person is not None else None
             lead = connection.execute('''
                 SELECT l.* FROM leads l JOIN employees e ON e.id = l.owner_id
                 WHERE l.id = ? AND (? IS NULL OR e.department_id = ?)
@@ -211,6 +221,9 @@ class Store:
                 SELECT 1 FROM employees WHERE id = ? AND department_id = ? AND (status = 'Active' OR id = ?)
             ''', (owner_id, department_id, lead['owner_id'])).fetchone():
                 raise ValueError('Choose a lead owner from this department.')
+            if approval_pending(connection, 'lead', lead_id) and (company, contact, email, value, stage) != tuple(
+                    lead[key] for key in ('company', 'contact', 'email', 'value', 'stage')):
+                raise ValueError('Lead details and stage are locked while approval is pending.')
             closed_on = None
             customer_id = lead['customer_id'] if lead['company'].casefold() == company.casefold() else None
             if stage in ('Won', 'Lost'):
@@ -227,6 +240,11 @@ class Store:
                 UPDATE leads SET company = ?, contact = ?, email = ?, owner_id = ?, value = ?,
                 stage = ?, closed_on = ?, customer_id = ? WHERE id = ?
             ''', (company, contact, email, owner_id, value, stage, closed_on, customer_id, lead_id))
+            if actor is not None:
+                summary = f"Stage changed · {lead['stage']} → {stage}" if lead['stage'] != stage else 'Lead updated'
+                if lead['owner_id'] != owner_id:
+                    summary += ' · Assignee changed'
+                record_event(connection, actor, 'lead', lead_id, summary)
 
     def add_payroll(self, employee_id, period, amounts, *, paid_on=None, actor_id=None, expected_version=None,
                     method='', reference=''):

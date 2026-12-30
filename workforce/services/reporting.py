@@ -89,7 +89,7 @@ def crm_leads(store, department_id, owner_scope):
 
 def crm_followups(store, department_id, owner_scope):
     return store.all('''
-        SELECT f.*, l.company FROM followups f JOIN leads l ON l.id = f.lead_id
+        SELECT f.*, l.company, l.owner_id, e.name AS owner FROM followups f JOIN leads l ON l.id = f.lead_id
         JOIN employees e ON e.id = l.owner_id
         WHERE e.department_id = ? AND (? IS NULL OR l.owner_id = ?)
         ORDER BY f.completed_on IS NOT NULL, f.due_on, f.id

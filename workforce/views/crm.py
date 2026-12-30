@@ -3,15 +3,17 @@ from html import escape
 
 import streamlit as st
 
+from workforce.database import crm_operations as operations
 from workforce.domain import STAGES, crm_owner, paise
 from workforce.services.crm_functions import is_sales
 from workforce.services.reporting import crm_followups, crm_leads
-from workforce.ui.components import (active_employees, cards, choose, cleaned, email_address,
+from workforce.ui.components import (active_employees, choose, cleaned, email_address,
                                      employee_label, heading, rupees, save, table)
 from workforce.views import function_crm
+from workforce.views.crm_approvals import record_review
 
 
-def lead_form(store, employees, today, department_id, owner_scope, lead=None):
+def lead_form(store, employees, today, person, department_id, owner_scope, lead=None):
     row = lead or {}
     owners = active_employees(employees, row.get('owner_id'))
     if owner_scope is None and not owners:
@@ -40,15 +42,18 @@ def lead_form(store, employees, today, department_id, owner_scope, lead=None):
                 raise ValueError('Select an eligible CRM owner before saving.')
             values = (cleaned(company, 'Company'), contact.strip(), email_address(email), owner, paise(value), stage)
             if lead:
-                store.update_lead(lead['id'], *values, actor_id=owner_scope, department_id=department_id)
+                store.update_lead(lead['id'], *values, actor_id=owner_scope, department_id=department_id, person=person)
             else:
-                added = store.execute('''
-                    INSERT INTO leads (company, contact, email, owner_id, value, stage, created_on)
-                    SELECT ?, ?, ?, id, ?, ?, ? FROM employees
-                    WHERE id = ? AND department_id = ? AND status = 'Active'
-                ''', (*values[:3], *values[4:], today, owner, department_id))
-                if not added:
-                    raise ValueError('Choose an active lead owner from Sales.')
+                with store.connect(write=True) as connection:
+                    actor = operations.crm_actor(connection, person)
+                    added = connection.execute('''
+                        INSERT INTO leads (company, contact, email, owner_id, value, stage, created_on)
+                        SELECT ?, ?, ?, id, ?, ?, ? FROM employees
+                        WHERE id = ? AND department_id = ? AND status = 'Active'
+                    ''', (*values[:3], *values[4:], today, owner, department_id))
+                    if not added.rowcount:
+                        raise ValueError('Choose an active lead owner from Sales.')
+                    operations.record_event(connection, actor, 'lead', added.lastrowid, 'Lead created')
 
         save(persist, 'Lead saved.')
 
@@ -57,7 +62,7 @@ def lead_label(row):
     return f"{row['company']} · Lead {row['id']}"
 
 
-def leads_view(store, leads, employees, today, department_id, owner_scope):
+def leads_view(store, leads, employees, today, person, department_id, owner_scope):
     board = []
     for stage in STAGES:
         rows = [row for row in leads if row['stage'] == stage]
@@ -73,11 +78,16 @@ def leads_view(store, leads, employees, today, department_id, owner_scope):
     table(rows, {'id': 'Lead', 'company': 'Company', 'contact': 'Contact', 'owner': 'Owner', 'amount': 'Value',
                  'stage': 'Stage', 'closed_on': 'Closed'}, 'No leads match these filters.')
     with st.expander('Add lead', expanded=not leads, icon=':material/person_add:'):
-        lead_form(store, employees, today, department_id, owner_scope)
+        lead_form(store, employees, today, person, department_id, owner_scope)
     if rows:
-        selected = choose('Lead record', rows, lead_label, key='edit_lead_select', placeholder='Choose a lead to update')
-        if selected is not None:
-            lead_form(store, employees, today, department_id, owner_scope, next(row for row in rows if row['id'] == selected))
+        focus = st.session_state.get('crm_focus', {})
+        selected = choose('Lead record', rows, lead_label, key='edit_lead_select', placeholder='Choose a lead to update',
+                          selected=focus.get('id') if focus.get('kind') == 'lead' else None)
+        row = next((row for row in rows if row['id'] == selected), None)
+        if row is not None:
+            st.subheader(row['company'], anchor=False)
+            record_review(store, person, 'lead', row)
+            lead_form(store, employees, today, person, department_id, owner_scope, row)
 
 
 def customer_form(store, customer=None):
@@ -120,15 +130,24 @@ def customers_view(store, department_id, owner_scope):
     query = st.text_input('Find customers', placeholder='Company, contact or email').strip().casefold()
     rows = [row for row in customers if query in f"{row['company']} {row['contact']} {row['email']}".casefold()]
     table(rows, {'company': 'Company', 'contact': 'Contact', 'email': 'Email', 'phone': 'Phone'}, 'No customers match this search.')
-    if owner_scope is not None:
-        return
-    with st.expander('Add customer', expanded=not customers, icon=':material/add_business:'):
-        customer_form(store)
+    if owner_scope is None:
+        with st.expander('Add customer', expanded=not customers, icon=':material/add_business:'):
+            customer_form(store)
     if rows:
         selected = choose('Customer record', rows, lambda row: row['company'], key='edit_customer_select',
-                          placeholder='Choose a customer to update')
+                          placeholder='Choose a customer')
         if selected is not None:
-            customer_form(store, next(row for row in rows if row['id'] == selected))
+            customer = next(row for row in rows if row['id'] == selected)
+            leads = [lead for lead in crm_leads(store, department_id, owner_scope) if lead['customer_id'] == selected]
+            st.subheader('Linked leads', anchor=False)
+            table(leads, {'company': 'Company', 'stage': 'Stage', 'owner': 'Assigned to'}, 'No linked leads in your scope.')
+            lead_ids = {lead['id'] for lead in leads}
+            followups = [item for item in crm_followups(store, department_id, owner_scope) if item['lead_id'] in lead_ids]
+            st.subheader('Follow-ups', anchor=False)
+            table(followups, {'due_on': 'Due', 'channel': 'Channel', 'notes': 'Notes', 'completed_on': 'Completed'},
+                  'No linked follow-ups in your scope.')
+            if owner_scope is None:
+                customer_form(store, customer)
 
 
 def save_followup(store, lead, due, channel, notes, department_id, owner_scope):
@@ -178,7 +197,9 @@ def followups_view(store, rows, leads, today, department_id, owner_scope):
                     save(lambda: save_followup(store, lead, due, channel, notes, department_id, owner_scope), 'Follow-up scheduled.')
     if rows:
         followup = choose('Follow-up to update', rows, lambda row: f"{row['company']} · {row['due_on']} · #{row['id']}",
-                          key='edit_followup_select', placeholder='Choose a follow-up')
+                          key='edit_followup_select', placeholder='Choose a follow-up',
+                          selected=st.session_state.get('crm_focus', {}).get('id')
+                          if st.session_state.get('crm_focus', {}).get('kind') == 'followup' else None)
         if followup is None:
             return
         row = next(item for item in rows if item['id'] == followup)
@@ -206,23 +227,13 @@ def show(store, today, person):
     owner_scope = crm_owner(person)
     subtitle = ('Manager access · Company-wide Sales pipeline, assignment and customer management' if owner_scope is None
                 else 'Employee access · Your leads, follow-ups and linked customers')
-    heading('Sales CRM', subtitle)
+    heading('Department Records', subtitle)
     leads = crm_leads(store, department_id, owner_scope)
     followups = crm_followups(store, department_id, owner_scope)
-    open_leads = [row for row in leads if row['stage'] not in ('Won', 'Lost')]
-    won = [row for row in leads if row['stage'] == 'Won' and row['closed_on'].startswith(today.strftime('%Y-%m'))]
-    overdue = sum(row['completed_on'] is None and row['due_on'] < today.isoformat() for row in followups)
-    cards([
-        ('Active leads', len(open_leads), 'New through proposal', '◎'),
-        ('Open pipeline', rupees(sum(row['value'] for row in open_leads), True), 'Estimated deal value', '↗'),
-        ('Won this month', rupees(sum(row['value'] for row in won), True), f'{len(won)} won deals', '✓'),
-        ('Overdue follow-ups', overdue, 'Past due and still open', '!'),
-    ])
-    lead_tab, customer_tab, followup_tab = st.tabs(['Sales pipeline', 'Customers', 'Follow-ups'])
+    default = 'Follow-ups' if st.session_state.get('crm_focus', {}).get('kind') == 'followup' else 'Sales pipeline'
+    lead_tab, followup_tab = st.tabs(['Sales pipeline', 'Follow-ups'], default=default)
     with lead_tab:
         employees = [row for row in store.employees() if row['department_id'] == department_id] if owner_scope is None else []
-        leads_view(store, leads, employees, today, department_id, owner_scope)
-    with customer_tab:
-        customers_view(store, department_id, owner_scope)
+        leads_view(store, leads, employees, today, person, department_id, owner_scope)
     with followup_tab:
         followups_view(store, followups, leads, today, department_id, owner_scope)

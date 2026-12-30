@@ -6,6 +6,10 @@ This is the cloud edition of the WorkForce college project. It creates its own f
 
 The hosted sign-in lasts for the active Streamlit tab session. Reloading or reopening the app can require signing in again.
 
+The CRM sidebar includes the existing department dashboard, Work Queue, Department Records, Approvals, Projects & Tasks, Contacts & Partners, and Reports & Activity. Employees and managers see their assigned work. VPs and CXOs review records and assign work across their own department.
+
+In Finance, save an invoice or expense claim under **Department Records**. Once the Finance VP or CFO approves it under **Approvals**, open the same record to log a partial or full payment. Its balance, dashboard figures, and history reflect the saved payment.
+
 The HRM sidebar includes the Dashboard, HR Inbox, People, Time & Leave, Payroll, Onboarding & Offboarding, and Reports & Activity. HR staff can work with their own requests, payslips, and assigned tasks. HR leadership can review and manage company records.
 
 The VP of HR or CHRO can set effective-month salary structures under **People → Compensation**, review exceptions and generate missing payslips under **Payroll → Prepare**, and record payments through the **Salary register**. Payslips are available as PDF downloads. The register records payment details and correction history, and **Reports** provides monthly totals.

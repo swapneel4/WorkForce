@@ -1,4 +1,5 @@
-from workforce.domain import TASK_STATUSES, is_executive, manages_hr, workspace_for
+from workforce.database.crm_operations import scoped_record
+from workforce.domain import TASK_STATUSES, crm_owner, is_executive, manages_hr, workspace_for
 
 
 _CLIENTS = '''
@@ -22,6 +23,22 @@ def personal_tasks(store, person):
         SELECT t.*, p.name AS project FROM tasks t JOIN projects p ON p.id = t.project_id
         WHERE t.assignee_id = ? AND p.department_id = ? ORDER BY t.due_on, t.id
     ''', (person['id'], person['department_id']))
+
+
+def crm_tasks(store, person, project_id=None):
+    return store.all('''
+        SELECT t.*, p.name AS project, e.name AS assignee, COALESCE(x.milestone, 0) AS milestone,
+           CASE WHEN r.department_id = :department AND (:scope IS NULL OR r.owner_id = :scope) THEN r.id END AS record_id,
+           CASE WHEN o.department_id = :department AND (:scope IS NULL OR l.owner_id = :scope) THEN l.id END AS lead_id,
+           CASE WHEN r.department_id = :department AND (:scope IS NULL OR r.owner_id = :scope) THEN r.title
+                WHEN o.department_id = :department AND (:scope IS NULL OR l.owner_id = :scope) THEN l.company END AS related
+        FROM tasks t JOIN projects p ON p.id = t.project_id JOIN employees e ON e.id = t.assignee_id
+        LEFT JOIN crm_task_details x ON x.task_id = t.id LEFT JOIN crm_function_records r ON r.id = x.record_id
+        LEFT JOIN leads l ON l.id = x.lead_id LEFT JOIN employees o ON o.id = l.owner_id
+        WHERE p.department_id = :department AND (:scope IS NULL OR t.assignee_id = :scope)
+          AND (:project IS NULL OR p.id = :project)
+        ORDER BY t.status = 'Done', t.due_on, t.id
+    ''', {'department': person['department_id'], 'scope': crm_owner(person), 'project': project_id})
 
 
 def search_records(store, person):
@@ -92,7 +109,7 @@ def save_project(store, person, project_id, values):
             ''', (name, customer_id, owner_id, start, due, description, project_id, department))
 
 
-def save_task(store, person, project_id, task_id, values, today):
+def save_task(store, person, project_id, task_id, values, today, *, crm_details=None):
     title, assignee_id, due, status = values
     if status not in TASK_STATUSES:
         raise ValueError('Choose a valid task status.')
@@ -112,13 +129,26 @@ def save_task(store, person, project_id, task_id, values, today):
 
         completed = ((current['completed_on'] if current else None) or today) if status == 'Done' else None
         if current is None:
-            connection.execute('''
+            task_id = connection.execute('''
                 INSERT INTO tasks (title, assignee_id, due_on, status, completed_on, project_id) VALUES (?, ?, ?, ?, ?, ?)
-            ''', (title, assignee_id, due, status, completed, project_id))
+            ''', (title, assignee_id, due, status, completed, project_id)).lastrowid
         else:
             connection.execute('''
                 UPDATE tasks SET title = ?, assignee_id = ?, due_on = ?, status = ?, completed_on = ? WHERE id = ?
             ''', (title, assignee_id, due, status, completed, task_id))
+        if crm_details is not None:
+            if workspace_for(actor['department']) != 'CRM':
+                raise ValueError('Only CRM tasks can link to a CRM record.')
+            milestone, kind, related_id = crm_details
+            if related_id is not None:
+                scoped_record(connection, actor, kind, related_id)
+            record_id = related_id if kind == 'record' else None
+            lead_id = related_id if kind == 'lead' else None
+            connection.execute('''
+                INSERT INTO crm_task_details (task_id, milestone, record_id, lead_id) VALUES (?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET milestone = excluded.milestone,
+                    record_id = excluded.record_id, lead_id = excluded.lead_id
+            ''', (task_id, int(milestone), record_id, lead_id))
 
 
 def update_assigned_task(store, person, task_id, status, today):
