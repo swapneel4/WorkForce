@@ -1,4 +1,4 @@
 from workforce.application import main
 
 
-main()
+main(hosted=True)
