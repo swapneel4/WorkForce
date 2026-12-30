@@ -90,8 +90,9 @@ def project_tasks(store, person, projects, employees, today):
             task_form(store, person, employees, project, today, next(row for row in tasks if row['id'] == task_id))
 
 
-def personal_tasks(store, today, person):
-    heading('Projects', f"{person['department_label']} · Your assigned tasks")
+def personal_tasks(store, today, person, *, embedded=False):
+    if not embedded:
+        heading('Projects', f"{person['department_label']} · Your assigned tasks")
     rows = project_data.personal_tasks(store, person)
     open_tasks = [row for row in rows if row['status'] != 'Done']
     cards([
@@ -120,13 +121,14 @@ def portfolio_table(projects, include_client=True):
     table(visible, columns, 'No projects match this filter.')
 
 
-def show(store, today, person):
+def show(store, today, person, *, embedded=False):
     is_hr = workspace_for(person['department']) == 'HRMS'
     can_manage = manages_hr(person) if is_hr else is_executive(person)
     if not can_manage:
-        personal_tasks(store, today, person)
+        personal_tasks(store, today, person, embedded=embedded)
         return
-    heading('Projects', f"{person['department_label']} · Department portfolio, task assignments and deadlines")
+    if not embedded:
+        heading('Projects', f"{person['department_label']} · Department portfolio, task assignments and deadlines")
     department = person['department_id']
     projects = projects_with_progress(store, today, department)
     employees = [row for row in store.employees() if row['department_id'] == department]

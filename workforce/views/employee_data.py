@@ -3,15 +3,17 @@ from datetime import date
 import streamlit as st
 
 from workforce.database import accounts, employee_data as records
+from workforce.database.hr_records import leave_balances, lifecycle_cases
 from workforce.domain import JOB_LEVELS, manages_hr
 from workforce.ui.components import choose, heading, rupees, save, table
-from workforce.views.hrms import employee_form
+from workforce.views.hr_people_forms import department_directory, employee_form
 
 
 def matches(row, terms):
     joined = date.fromisoformat(row['joined_on'])
     values = [row[field] for field in ('code', 'name', 'email', 'department', 'job_function', 'title',
-                                      'job_level', 'status', 'joined_on')]
+                                      'job_level', 'status', 'joined_on', 'employment_type')]
+    values.append(row['manager'] or '')
     values.append(f'{joined:%d %b %Y}')
     if row['account_status'] is not None:
         values.append(row['account_status'])
@@ -22,8 +24,7 @@ def matches(row, terms):
     return all(term in searchable for term in terms)
 
 
-def show_profile(store, actor, employee):
-    st.subheader(employee['name'], anchor=False)
+def profile_overview(employee):
     details, account = st.columns(2)
     details.markdown('**Employment details**')
     details.text(f"Employee ID · {employee['code']}")
@@ -33,6 +34,8 @@ def show_profile(store, actor, employee):
     details.text(f"Job level · {employee['job_level']}")
     details.text(f"Joining date · {date.fromisoformat(employee['joined_on']):%d %b %Y}")
     details.text(f"Employment status · {employee['status']}")
+    details.text(f"Employment type · {employee['employment_type']}")
+    details.text(f"Reporting manager · {employee['manager'] or 'Unassigned'}")
 
     if employee['account_status'] is None:
         account.markdown('**Contact**')
@@ -42,6 +45,9 @@ def show_profile(store, actor, employee):
     account.markdown('**Sign-in account**')
     account.text(f"Username · {employee['email']}")
     account.text(f"Account status · {employee['account_status']}")
+
+
+def profile_payroll(store, actor, employee):
     st.subheader('Salary history', anchor=False)
     money = {'basic': 'Basic salary', 'gross': 'Gross salary', 'deductions': 'Deductions', 'net': 'Net pay'}
     history = [
@@ -51,15 +57,15 @@ def show_profile(store, actor, employee):
     table(history, {'period': 'Pay month', **money, 'paid_on': 'Paid on'}, 'No payroll records for this employee.')
 
 
-def profile_editor(store, actor, employee):
+def profile_editor(store, actor, employee, departments, employees):
     employee_id = employee['id']
     st.button('Open payroll for this employee', key='profile_payroll', icon=':material/payments:',
               on_click=st.session_state.update,
-              args=({'page': 'Payroll', 'prepare_payroll_employee': employee_id},))
+              args=({'page': 'Payroll', 'prepare_payroll_employee': employee_id, 'payroll_open_section': 'editor'},))
     with st.expander('Edit employee profile', icon=':material/edit:'):
-        row = store.one('SELECT * FROM employees WHERE id = ?', (employee_id,))
+        row = records.employee_details(store, employee_id)
         if row:
-            employee_form(store, store.departments(), row)
+            employee_form(store, actor, departments, employees, row)
     if employee['status'] != 'Active':
         return
     with st.expander('Set or reset sign-in password', icon=':material/lock_reset:'):
@@ -74,18 +80,29 @@ def profile_editor(store, actor, employee):
                          f"Employee sign-in password updated · {employee['code']}.")
 
 
-def show(store, actor):
-    heading('Employee Data', 'Search employee records and open a profile.')
+def show(store, today, actor):
+    heading('People', 'Employee directory, reporting relationships and employment history.')
+    leader = manages_hr(actor)
+    department_records = store.departments() if leader else []
+    employees = store.employees() if leader else []
+    if leader:
+        with st.expander('Manage departments', expanded=not department_records, icon=':material/domain:'):
+            department_directory(store)
+        if department_records:
+            with st.expander('Add an employee', icon=':material/person_add:'):
+                employee_form(store, actor, department_records, employees)
     people = [{**row, 'code': f"WF-{row['id']:04d}"} for row in records.directory(store, actor)]
     departments = sorted({row['department'] for row in people})
-    search, department_filter, level_filter = st.columns([2, 1, 1])
+    search, department_filter, level_filter, status_filter = st.columns([2, 1, 1, 1])
     query = search.text_input('Search employee data', placeholder='Name, ID, function, joining date or salary', max_chars=150)
     department = department_filter.selectbox('Department', departments, index=None, placeholder='All departments')
     level = level_filter.selectbox('Job level', JOB_LEVELS, index=None, placeholder='All job levels')
+    status = status_filter.selectbox('Status', ('Active', 'Inactive'), index=None, placeholder='All statuses')
 
     terms = query.casefold().replace(',', '').split()
     visible = [row for row in people if (department is None or department == row['department'])
-               and (level is None or level == row['job_level']) and matches(row, terms)]
+               and (level is None or level == row['job_level']) and (status is None or status == row['status'])
+               and matches(row, terms)]
     st.caption(f'{len(visible)} of {len(people)} employees')
     table([
         {**row, 'latest_gross': rupees(row['gross']) if row['gross'] is not None else None} for row in visible
@@ -96,6 +113,31 @@ def show(store, actor):
         selected = choose('Open employee profile', visible, lambda row: f"{row['name']} · {row['code']}",
                           key='employee_data_profile', selected=actor['id'])
         employee = next(row for row in visible if row['id'] == selected)
-        show_profile(store, actor, employee)
-        if manages_hr(actor):
-            profile_editor(store, actor, employee)
+        st.subheader(employee['name'], anchor=False)
+        if employee['account_status'] is None:
+            profile_overview(employee)
+            return
+        overview, time, pay, history = st.tabs(['Overview', 'Time and leave', 'Compensation', 'History'])
+        with overview:
+            profile_overview(employee)
+            cases = [row for row in lifecycle_cases(store, actor) if row['employee_id'] == selected]
+            if cases:
+                st.subheader('Checklists', anchor=False)
+                table(cases, {'kind': 'Checklist', 'due_on': 'Due', 'done': 'Tasks done', 'tasks': 'Total tasks',
+                              'completed_on': 'Completed'})
+            if leader:
+                profile_editor(store, actor, employee, department_records, employees)
+        with time:
+            with store.connect() as connection:
+                balances = list(leave_balances(connection, selected, today.year).values())
+            table(balances, {'category': 'Leave type', 'allowance': 'Annual allowance', 'approved': 'Used',
+                             'pending': 'Pending', 'available': 'Available'})
+            attendance = store.all('SELECT day, status FROM attendance WHERE employee_id = ? ORDER BY day DESC LIMIT 14',
+                                   (selected,))
+            table(attendance, {'day': 'Date', 'status': 'Attendance'}, 'No attendance records.')
+        with pay:
+            profile_payroll(store, actor, employee)
+        with history:
+            table(records.employment_history(store, actor, selected),
+                  {'field': 'Field', 'previous_value': 'Previous', 'new_value': 'New', 'actor': 'Saved by',
+                   'saved_at': 'Saved at'}, 'Employment changes will appear here.')

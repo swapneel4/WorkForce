@@ -71,7 +71,7 @@ def show(store, today, person):
             department = filters[1].selectbox('Department', list(labels), index=None, format_func=labels.get,
                                               placeholder='All departments', key='hr_dashboard_department')
         with filters[-2]:
-            dashboard_link('Open HRMS', 'HRMS', ':material/groups:', 'open_hrm_records')
+            dashboard_link('Open HR Inbox', 'HR Inbox', ':material/inbox:', 'open_hrm_records')
         with filters[-1]:
             dashboard_link('Open Payroll', 'Payroll', ':material/payments:', 'open_hrm_payroll')
 

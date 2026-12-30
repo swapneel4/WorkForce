@@ -3,14 +3,22 @@ from html import escape
 
 import streamlit as st
 
-from workforce.domain import paise
-from workforce.ui.components import cards, choose, csv_download, employee_label, rupees, save, table
+from workforce.database.hr_records import payroll_coverage
+from workforce.domain import manages_hr, paise
+from workforce.ui.components import cards, choose, csv_download, employee_label, heading, rupees, save, table
 
 
 COMPONENTS = {
     'basic': 'Basic salary', 'hra': 'HRA', 'allowances': 'Allowances',
     'pf': 'Provident fund', 'tax': 'Tax deduction', 'other': 'Other deductions',
 }
+
+
+def show_workspace(store, today, actor):
+    leader = manages_hr(actor)
+    heading('Payroll', 'Company pay runs, salary register and payslips.' if leader
+            else 'View and download your monthly payslips.')
+    show(store, today, None if leader else actor['id'])
 
 
 def payslip_html(row):
@@ -37,7 +45,8 @@ def editor(store, employees, period, today):
     if not employees:
         st.info('Add an employee in HRMS before generating payroll.')
         return
-    with st.expander('Prepare or update a payslip', icon=':material/receipt_long:'):
+    with st.expander('Prepare or update a payslip', expanded=st.session_state.get('payroll_open_section') == 'editor',
+                     icon=':material/receipt_long:'):
         employee = choose('Employee for payroll', employees, employee_label, key='prepare_payroll_employee')
         existing = store.one('SELECT * FROM payroll WHERE employee_id = ? AND period = ?', (employee, period))
         if existing and existing['paid_on']:
@@ -64,7 +73,8 @@ def editor(store, employees, period, today):
 def payslips(store, rows, manager_access, today):
     if not rows:
         return
-    with st.expander('View or download payslip', expanded=not manager_access, icon=':material/download:'):
+    show_details = not manager_access or st.session_state.get('payroll_open_section') == 'payslip'
+    with st.expander('View or download payslip', expanded=show_details, icon=':material/download:'):
         row = rows[0]
         if manager_access:
             slip_id = choose('Payslip', rows,
@@ -106,12 +116,18 @@ def show(store, today, employee_scope):
         return
     rows = [{**row, 'status': 'Completed' if row['paid_on'] else 'Pending'} for row in rows]
     paid = [row for row in rows if row['paid_on']]
+    missing = [row for row in payroll_coverage(store, day.replace(day=1)) if row['status'] == 'Missing']
     cards([
         ('Gross payroll', rupees(sum(row['gross'] for row in rows), True), f'{len(rows)} payslips', '₹'),
         ('Net payroll', rupees(sum(row['net'] for row in rows), True), 'After all deductions', '↗'),
-        ('Total deductions', rupees(sum(row['deductions'] for row in rows), True), 'PF, tax and other deductions', '−'),
-        ('Paid to date', rupees(sum(row['net'] for row in paid), True), f'{len(paid)} of {len(rows)} completed', '✓'),
+        ('Payments pending', len(rows) - len(paid), f'{len(paid)} completed', '✓'),
+        ('Missing payslips', len(missing), 'Active employees in this period', '▤'),
     ])
+    st.caption(f"Total deductions · {rupees(sum(row['deductions'] for row in rows), True)}  |  "
+               f"Paid to date · {rupees(sum(row['net'] for row in paid), True)}")
+    if missing:
+        with st.expander('Employees missing a payslip', icon=':material/receipt_long:'):
+            table(missing, {'name': 'Employee', 'department': 'Department'}, 'All eligible employees have payslips.')
     st.subheader(f"Salary register · {day.strftime('%B %Y')}", anchor=False)
     pending = {row['id']: f"{row['employee_name']} · WF-{row['employee_id']:04d}" for row in rows if row['paid_on'] is None}
     if pending:

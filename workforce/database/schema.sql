@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     end_on TEXT NOT NULL CHECK (end_on >= start_on),
     category TEXT NOT NULL CHECK (category IN ('Annual', 'Sick', 'Personal')),
     reason TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Approved', 'Rejected'))
+    status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Approved', 'Rejected')),
+    requested_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS customers (

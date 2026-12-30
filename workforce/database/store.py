@@ -6,6 +6,7 @@ from pathlib import Path
 from workforce.database.activity import record_change
 from workforce.database.honda import DEPARTMENTS, seed
 from workforce.database.honda_expansion import expand_demo
+from workforce.database.hr_records import check_leave_allowance, hr_actor, seed_hr_checklists, work_calendar
 from workforce.domain import HR_DEPARTMENT
 
 
@@ -36,6 +37,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript((Path(__file__).with_name('schema.sql')).read_text(encoding='utf-8'))
+            connection.executescript((Path(__file__).with_name('hrms.sql')).read_text(encoding='utf-8'))
         with self.connect(write=True) as connection:
             department_columns = {row['name'] for row in connection.execute('PRAGMA table_info(departments)')}
             if 'display_name' not in department_columns:
@@ -53,6 +55,9 @@ class Store:
                 connection.executemany('UPDATE employees SET job_function = ? WHERE department_id = ?', (
                     (functions.get(row['name'].casefold(), row['name']), row['id']) for row in departments
                 ))
+            leave_columns = {row['name'] for row in connection.execute('PRAGMA table_info(leave_requests)')}
+            if 'requested_at' not in leave_columns:
+                connection.execute('ALTER TABLE leave_requests ADD COLUMN requested_at TEXT')
             project_columns = {row['name'] for row in connection.execute('PRAGMA table_info(projects)')}
             if 'department_id' not in project_columns:
                 connection.execute('ALTER TABLE projects ADD COLUMN department_id INTEGER REFERENCES departments(id)')
@@ -66,6 +71,7 @@ class Store:
                     seed(connection)
                 connection.execute('INSERT INTO settings VALUES (?, ?)', ('mode', 'demo' if demo else 'empty'))
             expand_demo(connection, date.today())
+            seed_hr_checklists(connection, date.today())
 
     def add_first_hr_lead(self, name, email, today):
         with self.connect(write=True) as connection:
@@ -130,9 +136,10 @@ class Store:
     def request_leave(self, employee_id, start, end, category, reason):
         with self.connect(write=True) as connection:
             self.check_leave_dates(connection, employee_id, start, end)
+            self.check_workdays(connection, start, end)
             connection.execute('''
-                INSERT INTO leave_requests (employee_id, start_on, end_on, category, reason)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO leave_requests (employee_id, start_on, end_on, category, reason, requested_at)
+                VALUES (?, ?, ?, ?, ?, datetime('now', 'localtime'))
             ''', (employee_id, start, end, category, reason))
 
     def update_leave(self, request_id, employee_scope, start, end, category, reason):
@@ -144,12 +151,14 @@ class Store:
             if request is None:
                 raise ValueError('Choose a pending leave request you can edit.')
             self.check_leave_dates(connection, request['employee_id'], start, end, request_id)
+            self.check_workdays(connection, start, end)
             connection.execute('''
                 UPDATE leave_requests SET start_on = ?, end_on = ?, category = ?, reason = ? WHERE id = ?
             ''', (start, end, category, reason, request_id))
 
-    def reopen_leave(self, request_id):
+    def reopen_leave(self, request_id, actor_id):
         with self.connect(write=True) as connection:
+            hr_actor(connection, actor_id, leader=True)
             request = connection.execute('''
                 SELECT employee_id, start_on, end_on FROM leave_requests WHERE id = ? AND status <> 'Pending'
             ''', (request_id,)).fetchone()
@@ -158,14 +167,26 @@ class Store:
             self.check_leave_dates(connection, request['employee_id'], request['start_on'], request['end_on'], request_id)
             connection.execute("UPDATE leave_requests SET status = 'Pending' WHERE id = ?", (request_id,))
 
-    def review_leave(self, request_id, decision):
+    def review_leave(self, request_id, decision, actor_id):
         if decision not in ('Approved', 'Rejected'):
             raise ValueError('Choose Approved or Rejected for the leave request.')
-        updated = self.execute('''
-            UPDATE leave_requests SET status = ? WHERE id = ? AND status = 'Pending'
-        ''', (decision, request_id))
-        if not updated:
-            raise ValueError('This leave request has already been reviewed.')
+        with self.connect(write=True) as connection:
+            hr_actor(connection, actor_id, leader=True)
+            request = connection.execute("SELECT * FROM leave_requests WHERE id = ? AND status = 'Pending'",
+                                         (request_id,)).fetchone()
+            if request is None:
+                raise ValueError('This leave request has already been reviewed.')
+            if decision == 'Approved':
+                check_leave_allowance(connection, request)
+            connection.execute('UPDATE leave_requests SET status = ? WHERE id = ?', (decision, request_id))
+
+    @staticmethod
+    def check_workdays(connection, start, end):
+        if (end - start).days > 366:
+            raise ValueError('Choose a leave period no longer than one year.')
+        workdays, _ = work_calendar(connection, start, end)
+        if not workdays:
+            raise ValueError('Choose a date range with at least one working day.')
 
     def update_lead(self, lead_id, company, contact, email, owner_id, value, stage, actor_id=None, department_id=None):
         with self.connect(write=True) as connection:

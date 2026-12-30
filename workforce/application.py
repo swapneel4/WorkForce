@@ -12,13 +12,22 @@ from workforce.domain import crm_owner, is_executive, manages_hr, workspace_for
 from workforce.services.crm_functions import function_for, is_sales
 from workforce.services.reporting import crm_leads
 from workforce.ui.components import heading, table
-from workforce.views import crm, dashboard, employee_data, hr_dashboard, hrms, projects
+from workforce.views import (crm, dashboard, employee_data, hr_dashboard, hr_inbox, hr_lifecycle,
+                             hr_reports, hr_time, payroll, projects)
 from workforce.workspace import database_path, open_workspace
 
 
-WORKSPACES = {
-    'CRM': (dashboard.crm_dashboard, crm.show, ':material/handshake:'),
-    'HRMS': (hr_dashboard.show, hrms.show, ':material/groups:'),
+DASHBOARDS = {
+    'CRM': dashboard.crm_dashboard,
+    'HRMS': hr_dashboard.show,
+}
+HR_PAGES = {
+    'HR Inbox': (hr_inbox.show, ':material/inbox:'),
+    'People': (employee_data.show, ':material/groups:'),
+    'Time & Leave': (hr_time.show, ':material/calendar_month:'),
+    'Payroll': (payroll.show_workspace, ':material/payments:'),
+    'Onboarding & Offboarding': (hr_lifecycle.show, ':material/checklist:'),
+    'Reports & Activity': (hr_reports.show, ':material/monitoring:'),
 }
 HOSTED_SESSION_KEY = 'workforce_hosted_session'
 
@@ -44,6 +53,10 @@ def brand():
 
 def select_page(page):
     st.session_state['page'] = page
+    if page == 'Onboarding & Offboarding':
+        st.session_state.pop('hr_lifecycle_tab', None)
+    if page == 'Payroll':
+        st.session_state.pop('payroll_open_section', None)
 
 
 def employee_picker(module, people):
@@ -143,13 +156,11 @@ def sidebar(module, person, company, current, *, hosted_store=None):
             st.html(f'<div class="wf-sidebar-label">{escape(label.upper())} CRM</div>')
             records_label = 'Sales CRM' if is_sales(department) else function_for(department).navigation
             pages = [('Dashboard', f'{label} Dashboard', ':material/dashboard:'),
-                     ('CRM', records_label, WORKSPACES[module][2]), ('Projects', 'Projects', ':material/folder_open:')]
+                     ('CRM', records_label, ':material/handshake:'), ('Projects', 'Projects', ':material/folder_open:')]
         else:
             st.html('<div class="wf-sidebar-label">HRM WORKSPACE</div>')
-            pages = [('Dashboard', 'HRM Dashboard', ':material/dashboard:'), ('HRMS', 'HRMS', WORKSPACES[module][2])]
-            pages.extend([('Employee Data', 'Employee Data', ':material/badge:'),
-                          ('Payroll', 'Payroll', ':material/payments:'),
-                          ('Projects', 'Projects', ':material/folder_open:')])
+            pages = [('Dashboard', 'HRM Dashboard', ':material/dashboard:'),
+                     *((page, page, icon) for page, (_, icon) in HR_PAGES.items())]
         for name, title, icon in pages:
             st.button(title, key=f'nav_{name}', icon=icon, width='stretch',
                       type='primary' if name == current else 'tertiary', on_click=select_page, args=(name,))
@@ -175,7 +186,7 @@ def header(store, today, person, module, page):
     sales = module == 'CRM' and is_sales(person['department'])
     left, right = st.columns([3, 2], vertical_alignment='center')
     search = ''
-    if page != 'Employee Data':
+    if page != 'People':
         placeholder = 'Search employees…'
         if module == 'CRM':
             placeholder = 'Search leads…' if sales else 'Search department records…'
@@ -230,17 +241,22 @@ def main(*, hosted=False):
     company = dataset['value'].partition(' · ')[0] if dataset else None
     token = st.session_state.get(HOSTED_SESSION_KEY) if hosted else st.context.cookies.get(sessions.COOKIE_NAME)
     session = sessions.lookup(store, token)
-    person = accounts.session_employee(store, session) if session and session[0] in WORKSPACES else None
+    person = accounts.session_employee(store, session) if session and session[0] in DASHBOARDS else None
     if person is None:
-        for key in ('page', 'global_search', 'notice', HOSTED_SESSION_KEY):
+        for key in ('page', 'global_search', 'notice', 'hr_lifecycle_tab', 'payroll_open_section', HOSTED_SESSION_KEY):
             st.session_state.pop(key, None)
         login(store, company, hosted=hosted)
         return
     module = session[0]
     page = st.session_state.get('page', 'Dashboard')
-    extra_pages = ('Projects',) if module == 'CRM' else ('Employee Data', 'Payroll', 'Projects')
-    if page not in ('Dashboard', module, *extra_pages):
+    if module == 'HRMS':
+        if page == 'Projects':
+            st.session_state['hr_lifecycle_tab'] = 'HR Projects'
+        page = {'HRMS': 'Time & Leave', 'Employee Data': 'People', 'Projects': 'Onboarding & Offboarding'}.get(page, page)
+    valid_pages = ('Dashboard', 'CRM', 'Projects') if module == 'CRM' else ('Dashboard', *HR_PAGES)
+    if page not in valid_pages:
         page = 'Dashboard'
+    st.session_state['page'] = page
     if module == 'CRM' and not is_sales(person['department']):
         initialize_department_crm(str(database_path()))
     sidebar(module, person, company, page, hosted_store=store if hosted else None)
@@ -250,16 +266,14 @@ def main(*, hosted=False):
         st.success(notice)
 
     with activity_scope(module, person, page):
-        if page == 'Payroll':
-            hrms.show_payroll(store, today, person)
-        elif page == 'Employee Data':
-            employee_data.show(store, person)
-        elif page == 'Projects':
+        if page == 'Projects':
             projects.show(store, today, person)
         elif page == 'Dashboard':
             with st.container(key='workspace-dashboard'):
-                WORKSPACES[module][0](store, today, person)
+                DASHBOARDS[module](store, today, person)
                 dashboard.activity_and_projects(store, today, person, module)
                 refresh_dashboard(store, revision, today, session, token)
+        elif module == 'CRM':
+            crm.show(store, today, person)
         else:
-            WORKSPACES[module][1](store, today, person)
+            HR_PAGES[page][0](store, today, person)
