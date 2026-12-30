@@ -69,8 +69,8 @@ def payroll_exceptions(month, rows):
                       key='inbox_payroll_employee', placeholder='Choose an employee')
     if selected is not None:
         row = next(item for item in rows if item['id'] == selected)
-        destination = {'page': 'Payroll', 'payroll_period': month, 'prepare_payroll_employee': selected,
-                       f"view_payroll_{month:%Y-%m}": row['payslip_id'],
+        destination = {'page': 'Payroll', 'payroll_focus': {'month': month, 'employee_id': selected,
+                                                            'payslip_id': row['payslip_id']},
                        'payroll_open_section': 'payslip' if row['payslip_id'] is not None else 'editor'}
         st.button('Open selected employee in Payroll', on_click=st.session_state.update, args=(destination,),
                   icon=':material/payments:')

@@ -61,7 +61,7 @@ def profile_editor(store, actor, employee, departments, employees):
     employee_id = employee['id']
     st.button('Open payroll for this employee', key='profile_payroll', icon=':material/payments:',
               on_click=st.session_state.update,
-              args=({'page': 'Payroll', 'prepare_payroll_employee': employee_id, 'payroll_open_section': 'editor'},))
+              args=({'page': 'Payroll', 'payroll_focus': {'employee_id': employee_id}, 'payroll_open_section': 'editor'},))
     with st.expander('Edit employee profile', icon=':material/edit:'):
         row = records.employee_details(store, employee_id)
         if row:

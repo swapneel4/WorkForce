@@ -57,6 +57,7 @@ def select_page(page):
         st.session_state.pop('hr_lifecycle_tab', None)
     if page == 'Payroll':
         st.session_state.pop('payroll_open_section', None)
+        st.session_state.pop('payroll_focus', None)
 
 
 def employee_picker(module, people):
@@ -243,7 +244,7 @@ def main(*, hosted=False):
     session = sessions.lookup(store, token)
     person = accounts.session_employee(store, session) if session and session[0] in DASHBOARDS else None
     if person is None:
-        for key in ('page', 'global_search', 'notice', 'hr_lifecycle_tab', 'payroll_open_section', HOSTED_SESSION_KEY):
+        for key in ('page', 'global_search', 'notice', 'hr_lifecycle_tab', 'payroll_open_section', 'payroll_focus', HOSTED_SESSION_KEY):
             st.session_state.pop(key, None)
         login(store, company, hosted=hosted)
         return

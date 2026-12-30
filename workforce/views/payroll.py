@@ -41,13 +41,13 @@ tr:last-child{{background:#eaf2ff;font-weight:bold}} @media print{{body{{margin:
 <tbody>{breakdown}</tbody></table></body></html>'''
 
 
-def editor(store, employees, period, today):
+def editor(store, employees, period, today, selected=None):
     if not employees:
         st.info('Add an employee in HRMS before generating payroll.')
         return
     with st.expander('Prepare or update a payslip', expanded=st.session_state.get('payroll_open_section') == 'editor',
                      icon=':material/receipt_long:'):
-        employee = choose('Employee for payroll', employees, employee_label, key='prepare_payroll_employee')
+        employee = choose('Employee for payroll', employees, employee_label, key='prepare_payroll_employee', selected=selected)
         existing = store.one('SELECT * FROM payroll WHERE employee_id = ? AND period = ?', (employee, period))
         if existing and existing['paid_on']:
             st.info('This payslip is completed. Reopen it for correction to edit the amounts.')
@@ -70,7 +70,7 @@ def editor(store, employees, period, today):
                 save(lambda: store.add_payroll(employee, period, tuple(map(paise, amounts)), paid_on=paid_on), message)
 
 
-def payslips(store, rows, manager_access, today):
+def payslips(store, rows, manager_access, today, selected=None):
     if not rows:
         return
     show_details = not manager_access or st.session_state.get('payroll_open_section') == 'payslip'
@@ -79,7 +79,7 @@ def payslips(store, rows, manager_access, today):
         if manager_access:
             slip_id = choose('Payslip', rows,
                              lambda row: f"{row['employee_name']} · WF-{row['employee_id']:04d} · {row['status']}",
-                             key=f"view_payroll_{row['period']}", placeholder='Choose a payslip')
+                             key=f"view_payroll_{row['period']}", selected=selected, placeholder='Choose a payslip')
             if slip_id is None:
                 return
             row = next(item for item in rows if item['id'] == slip_id)
@@ -103,7 +103,8 @@ def payslips(store, rows, manager_access, today):
 
 def show(store, today, employee_scope):
     manager_access = employee_scope is None
-    day = st.date_input('Select any date in the pay month', today.replace(day=1), key='payroll_period')
+    focus = st.session_state.pop('payroll_focus', {}) if manager_access else {}
+    day = st.date_input('Select any date in the pay month', focus.get('month', today.replace(day=1)), key='payroll_period')
     period = day.strftime('%Y-%m')
     rows = store.all('''
         SELECT * FROM payroll WHERE period = ? AND (? IS NULL OR employee_id = ?)
@@ -161,5 +162,5 @@ def show(store, today, employee_scope):
                 row = next(item for item in paid if item['id'] == selected)
                 save(lambda: store.reopen_payroll(selected, period, row['paid_on']),
                      f"Payroll reopened · WF-{row['employee_id']:04d} · {period} · prior payment date {row['paid_on']}.")
-    editor(store, store.employees(), period, today)
-    payslips(store, rows, manager_access, today)
+    editor(store, store.employees(), period, today, selected=focus.get('employee_id'))
+    payslips(store, rows, manager_access, today, selected=focus.get('payslip_id'))
