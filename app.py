@@ -1,24 +1,18 @@
-from pathlib import Path
-
 import streamlit as st
 
+from workforce.application import main
 from workforce.database.accounts import set_sample_passwords
-from workforce.database.store import Store
-from workforce.session_routes import ROUTES
-from workforce.workspace import database_path
+from workforce.workspace import open_workspace
 
 
+@st.cache_resource(show_spinner=False)
 def prepare_viva_workspace():
-    store = Store(database_path())
-    store.initialize(demo=True)
+    store = open_workspace()
     enabled = store.one("SELECT value FROM settings WHERE key = 'sample_login'")
     if not enabled:
         set_sample_passwords(store)
 
 
-prepare_viva_workspace()
-app = st.App(Path(__file__).parent / 'workforce' / 'streamlit_app.py', routes=ROUTES)
-
-
 if __name__ == '__main__':
-    app.run()
+    prepare_viva_workspace()
+    main(hosted=True)

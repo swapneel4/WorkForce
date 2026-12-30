@@ -20,6 +20,7 @@ WORKSPACES = {
     'CRM': (dashboard.crm_dashboard, crm.show, ':material/handshake:'),
     'HRMS': (hr_dashboard.show, hrms.show, ':material/groups:'),
 }
+HOSTED_SESSION_KEY = 'workforce_hosted_session'
 
 
 @st.cache_resource
@@ -61,7 +62,38 @@ def employee_picker(module, people):
     return f'<label>Employee<select name="username" autocomplete="username" required>{"".join(options)}</select></label>'
 
 
-def login_form(module, people=()):
+def hosted_login_form(store, module, people):
+    label = 'CRM' if module == 'CRM' else 'HRM'
+    form_key = f'hosted_login_{module}_{"roster" if people else "email"}'
+    with st.form(form_key, clear_on_submit=True, border=False):
+        if people:
+            roster = {person['email']: person for person in people}
+
+            def employee_label(email):
+                person = roster[email]
+                return f"{person['name']} · {person['title']} · {person['department_label']}"
+
+            username = st.selectbox('Employee', list(roster), index=None, placeholder='Choose an employee',
+                                    format_func=employee_label)
+        else:
+            username = st.text_input('Work email', max_chars=180)
+        password = st.text_input('Password', type='password', max_chars=128)
+        submitted = st.form_submit_button(f'Sign in to {label}', type='primary', width='stretch')
+    if not submitted:
+        return
+    session = accounts.authenticate(store, module, username or '', password)
+    if session:
+        token = sessions.create(store, session, remember=False)
+        if token:
+            st.session_state[HOSTED_SESSION_KEY] = token
+            st.rerun()
+    st.error('Sign-in failed. Check your employee account, password, and workspace.')
+
+
+def login_form(module, people=(), hosted_store=None):
+    if hosted_store is not None:
+        hosted_login_form(hosted_store, module, people)
+        return
     label = 'CRM' if module == 'CRM' else 'HRM'
     identity = employee_picker(module, people) if people else '''<label>Work email
         <input type="email" name="username" autocomplete="username" maxlength="180" required>
@@ -77,8 +109,9 @@ def login_form(module, people=()):
     </form>''')
 
 
-def login(store, company):
-    failed_module = st.query_params.get('login_error')
+def login(store, company, *, hosted=False):
+    failed_module = None if hosted else st.query_params.get('login_error')
+    hosted_store = store if hosted else None
     roster = accounts.login_roster(store)
     with st.container(key='login-card'):
         with st.container(key='login-intro'):
@@ -89,17 +122,17 @@ def login(store, company):
             with tab:
                 people = [person for person in roster if workspace_for(person['department']) == module]
                 sample_people = [person for person in people if person['sample_account']]
-                login_form(module, sample_people)
+                login_form(module, sample_people, hosted_store)
                 if sample_people and len(sample_people) < len(people):
                     with st.expander('Sign in with work email'):
-                        login_form(module)
+                        login_form(module, hosted_store=hosted_store)
                 if failed_module == module:
                     st.error('Sign-in failed. Check your employee account, password, and workspace.')
         if company:
             st.html(f'<div class="wf-login-dataset">{escape(company)}</div>')
 
 
-def sidebar(module, person, company, current):
+def sidebar(module, person, company, current, *, hosted_store=None):
     with st.sidebar:
         brand()
         if company:
@@ -121,9 +154,14 @@ def sidebar(module, person, company, current):
             st.button(title, key=f'nav_{name}', icon=icon, width='stretch',
                       type='primary' if name == current else 'tertiary', on_click=select_page, args=(name,))
         with st.container(key='sidebar-account'):
-            st.html('''<form class="wf-sign-out" action="workforce/session/logout" method="post">
-                <button type="submit">Sign out</button>
-            </form>''')
+            if hosted_store is None:
+                st.html('''<form class="wf-sign-out" action="workforce/session/logout" method="post">
+                    <button type="submit">Sign out</button>
+                </form>''')
+            elif st.button('Sign out', key='hosted_sign_out', type='tertiary', width='stretch'):
+                sessions.revoke(hosted_store, st.session_state.get(HOSTED_SESSION_KEY))
+                st.session_state.pop(HOSTED_SESSION_KEY, None)
+                st.rerun()
             elevated = is_executive(person) if module == 'CRM' else manages_hr(person)
             access = 'Manager access' if elevated else 'Employee access'
             initials = ''.join(part[0].upper() for part in person['name'].split()[:2])
@@ -177,7 +215,7 @@ def refresh_dashboard(store, revision, rendered_day, session, token):
         st.rerun()
 
 
-def main():
+def main(*, hosted=False):
     st.set_page_config(page_title='WorkForce', page_icon='💼', layout='wide', initial_sidebar_state='auto')
     css = (Path(__file__).parent / 'ui' / 'styles.css').read_text(encoding='utf-8')
     st.html(f'<style>{css}\n{office_watermark_style()}</style>')
@@ -190,13 +228,13 @@ def main():
     revision = store.revision()
     dataset = store.one("SELECT value FROM settings WHERE key = 'dataset'")
     company = dataset['value'].partition(' · ')[0] if dataset else None
-    token = st.context.cookies.get(sessions.COOKIE_NAME)
+    token = st.session_state.get(HOSTED_SESSION_KEY) if hosted else st.context.cookies.get(sessions.COOKIE_NAME)
     session = sessions.lookup(store, token)
     person = accounts.session_employee(store, session) if session and session[0] in WORKSPACES else None
     if person is None:
-        for key in ('page', 'global_search', 'notice'):
+        for key in ('page', 'global_search', 'notice', HOSTED_SESSION_KEY):
             st.session_state.pop(key, None)
-        login(store, company)
+        login(store, company, hosted=hosted)
         return
     module = session[0]
     page = st.session_state.get('page', 'Dashboard')
@@ -205,7 +243,7 @@ def main():
         page = 'Dashboard'
     if module == 'CRM' and not is_sales(person['department']):
         initialize_department_crm(str(database_path()))
-    sidebar(module, person, company, page)
+    sidebar(module, person, company, page, hosted_store=store if hosted else None)
     header(store, today, person, module, page)
     notice = st.session_state.pop('notice', None)
     if notice:
