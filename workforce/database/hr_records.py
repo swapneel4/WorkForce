@@ -205,8 +205,10 @@ def lifecycle_cases(store, actor):
         SELECT c.*, e.name, COUNT(t.id) AS tasks, COUNT(CASE WHEN t.status = 'Done' THEN 1 END) AS done
         FROM hr_lifecycle_cases c JOIN employees e ON e.id = c.employee_id
         LEFT JOIN hr_lifecycle_tasks t ON t.case_id = c.id
-        WHERE :manager OR c.employee_id = :actor OR EXISTS (
+        WHERE NOT EXISTS (SELECT 1 FROM hr_onboarding_stages s WHERE s.case_id = c.id)
+        AND (:manager OR c.employee_id = :actor OR EXISTS (
             SELECT 1 FROM hr_lifecycle_tasks owned WHERE owned.case_id = c.id AND owned.owner_id = :actor)
+        )
         GROUP BY c.id ORDER BY c.completed_on IS NOT NULL, c.due_on, c.id
     ''', {'manager': manages_hr(actor), 'actor': actor['id']})
 
@@ -224,6 +226,7 @@ def update_checklist(store, actor_id, case_id, due_on, notes):
         hr_actor(connection, actor_id, leader=True)
         if not connection.execute('''
             UPDATE hr_lifecycle_cases SET due_on = ?, notes = ? WHERE id = ? AND completed_on IS NULL
+              AND NOT EXISTS (SELECT 1 FROM hr_onboarding_stages WHERE case_id = hr_lifecycle_cases.id)
         ''', (due_on, notes, case_id)).rowcount:
             raise ValueError('Choose an open checklist.')
 
@@ -233,7 +236,10 @@ def save_lifecycle_task(store, actor_id, case_id, task_id, title, owner, due_on,
         raise ValueError('Choose a valid task status.')
     with store.connect(write=True) as connection:
         actor = hr_actor(connection, actor_id)
-        case = connection.execute('SELECT * FROM hr_lifecycle_cases WHERE id = ? AND completed_on IS NULL', (case_id,)).fetchone()
+        case = connection.execute('''
+            SELECT * FROM hr_lifecycle_cases WHERE id = ? AND completed_on IS NULL
+              AND NOT EXISTS (SELECT 1 FROM hr_onboarding_stages WHERE case_id = hr_lifecycle_cases.id)
+        ''', (case_id,)).fetchone()
         if case is None:
             raise ValueError('The checklist is already completed or no longer available.')
         current = connection.execute('SELECT * FROM hr_lifecycle_tasks WHERE id = ? AND case_id = ?',
@@ -259,7 +265,10 @@ def save_lifecycle_task(store, actor_id, case_id, task_id, title, owner, due_on,
 def finish_checklist(store, actor_id, case_id, today, deactivate):
     with store.connect(write=True) as connection:
         hr_actor(connection, actor_id, leader=True)
-        case = connection.execute('SELECT * FROM hr_lifecycle_cases WHERE id = ? AND completed_on IS NULL', (case_id,)).fetchone()
+        case = connection.execute('''
+            SELECT * FROM hr_lifecycle_cases WHERE id = ? AND completed_on IS NULL
+              AND NOT EXISTS (SELECT 1 FROM hr_onboarding_stages WHERE case_id = hr_lifecycle_cases.id)
+        ''', (case_id,)).fetchone()
         if case is None:
             raise ValueError('This checklist is already completed or no longer available.')
         if connection.execute("SELECT 1 FROM hr_lifecycle_tasks WHERE case_id = ? AND status <> 'Done'", (case_id,)).fetchone():

@@ -5,17 +5,17 @@ import streamlit as st
 from workforce.database import hr_records as hr
 from workforce.domain import TASK_STATUSES, manages_hr, workspace_for
 from workforce.ui.components import choose, cleaned, employee_label, heading, save, table
-from workforce.views import projects
+from workforce.views import onboarding, projects
 
 
 def start_form(store, today, actor, people):
     with st.expander('Create employee checklist', icon=':material/playlist_add:'):
         with st.form('hr_start_checklist', clear_on_submit=True):
             employee_id = choose('Employee for checklist', people, employee_label, placeholder='Choose an employee')
-            kind = st.selectbox('Checklist type', list(hr.CHECKLISTS))
+            kind = 'Offboarding'
             due_on = st.date_input('Checklist deadline', today + timedelta(days=7))
             notes = st.text_area('Checklist notes', max_chars=400)
-            if st.form_submit_button('Create checklist', type='primary', disabled=not people):
+            if st.form_submit_button('Create offboarding checklist', type='primary', disabled=not people):
                 if employee_id is None:
                     st.error('Choose an employee for this checklist.')
                 else:
@@ -81,8 +81,11 @@ def checklist(store, today, actor, case, people):
 
 def show(store, today, actor):
     heading('Onboarding & Offboarding', 'Employee checklists, deadlines and HR project work.')
-    primary = st.session_state.get('hr_lifecycle_tab', 'Employee checklists')
-    cases_tab, projects_tab = st.tabs(['Employee checklists', 'HR Projects'], default=primary)
+    primary = st.session_state.get('hr_lifecycle_tab', 'Onboarding workflows')
+    onboarding_tab, cases_tab, projects_tab = st.tabs(['Onboarding workflows', 'Employee checklists', 'HR Projects'],
+                                                        default=primary)
+    with onboarding_tab:
+        onboarding.show(store, today, actor)
     with cases_tab:
         leader = manages_hr(actor)
         people = store.employees() if leader else []

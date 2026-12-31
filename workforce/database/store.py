@@ -8,7 +8,8 @@ from workforce.database.activity import record_change
 from workforce.database.crm_operations import approval_pending, crm_actor, record_event
 from workforce.database.honda import DEPARTMENTS, seed
 from workforce.database.honda_expansion import expand_demo
-from workforce.database.hr_records import check_leave_allowance, hr_actor, seed_hr_checklists, work_calendar
+from workforce.database.hr_records import seed_hr_checklists, work_calendar
+from workforce.database.hr_workflows import reopen_leave, review_leave
 from workforce.domain import HR_DEPARTMENT
 
 
@@ -40,6 +41,7 @@ class Store:
         with self.connect() as connection:
             connection.executescript((Path(__file__).with_name('schema.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('hrms.sql')).read_text(encoding='utf-8'))
+            connection.executescript((Path(__file__).with_name('hr_workflows.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('payroll.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('function_crm.sql')).read_text(encoding='utf-8'))
             connection.executescript((Path(__file__).with_name('crm_workspace.sql')).read_text(encoding='utf-8'))
@@ -174,28 +176,10 @@ class Store:
             ''', (start, end, category, reason, request_id))
 
     def reopen_leave(self, request_id, actor_id):
-        with self.connect(write=True) as connection:
-            hr_actor(connection, actor_id, leader=True)
-            request = connection.execute('''
-                SELECT employee_id, start_on, end_on FROM leave_requests WHERE id = ? AND status <> 'Pending'
-            ''', (request_id,)).fetchone()
-            if request is None:
-                raise ValueError('Choose a reviewed leave request.')
-            self.check_leave_dates(connection, request['employee_id'], request['start_on'], request['end_on'], request_id)
-            connection.execute("UPDATE leave_requests SET status = 'Pending' WHERE id = ?", (request_id,))
+        reopen_leave(self, request_id, actor_id)
 
-    def review_leave(self, request_id, decision, actor_id):
-        if decision not in ('Approved', 'Rejected'):
-            raise ValueError('Choose Approved or Rejected for the leave request.')
-        with self.connect(write=True) as connection:
-            hr_actor(connection, actor_id, leader=True)
-            request = connection.execute("SELECT * FROM leave_requests WHERE id = ? AND status = 'Pending'",
-                                         (request_id,)).fetchone()
-            if request is None:
-                raise ValueError('This leave request has already been reviewed.')
-            if decision == 'Approved':
-                check_leave_allowance(connection, request)
-            connection.execute('UPDATE leave_requests SET status = ? WHERE id = ?', (decision, request_id))
+    def review_leave(self, request_id, decision, actor_id, note=''):
+        review_leave(self, request_id, decision, actor_id, note)
 
     @staticmethod
     def check_workdays(connection, start, end):

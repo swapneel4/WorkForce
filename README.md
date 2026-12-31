@@ -16,6 +16,10 @@ In Finance, save an invoice or expense claim under **Department Records**. Once 
 
 The HRM sidebar includes the Dashboard, HR Inbox, People, Time & Leave, Payroll, Onboarding & Offboarding, and Reports & Activity. HR staff can work with their own requests, payslips, and assigned tasks. HR leadership can review and manage company records.
 
+**Onboarding workflows** in Onboarding & Offboarding tracks the session, training, project allocation and employee feedback in order. Project allocation creates an assigned handover task. HR Management reviews the submitted feedback to close the case.
+
+CRM accounts can submit leave and work on assigned onboarding stages through **My Requests**. HR accounts submit leave through **Time & Leave**. HR Management reviews leave in **HR Inbox**. The requester receives an in-app notification with the outcome and reviewer note, and approved days update the leave balance.
+
 The VP of HR or CHRO can set effective-month salary structures under **People → Compensation**, review exceptions and generate missing payslips under **Payroll → Prepare**, and record payments through the **Salary register**. Payslips are available as PDF downloads. The register records payment details and correction history, and **Reports** provides monthly totals.
 
 Deploy `app.py` on Streamlit Community Cloud using Python 3.12. The app initializes a new SQLite database when its local files are reset. Keep the cloud workspace limited to fictional records.

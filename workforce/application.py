@@ -9,7 +9,7 @@ from workforce import company_access
 from workforce.company_access import company_admin_ids
 from workforce.companies import COMPANIES, read_company_cookie
 from workforce.company_workspaces import company_workspace, employee_roster
-from workforce.database import accounts, department_crm, projects as project_data, sessions
+from workforce.database import accounts, department_crm, hr_workflows, projects as project_data, sessions
 from workforce.database.activity import activity_scope
 from workforce.domain import crm_owner, is_executive, manages_hr
 from workforce.login_access import DEFAULT_LOGIN_TYPE, LOGIN_TYPES, SIGN_IN_ERROR, authenticate_login, login_type_for
@@ -17,7 +17,8 @@ from workforce.services.crm_functions import is_sales
 from workforce.services.reporting import crm_leads
 from workforce.ui.components import heading, table
 from workforce.views import (crm, crm_approvals, crm_contacts, crm_queue, crm_reports, dashboard, employee_data,
-                             hr_dashboard, hr_inbox, hr_lifecycle, hr_reports, hr_time, payroll, projects)
+                             hr_dashboard, hr_inbox, hr_lifecycle, hr_reports, hr_time, payroll, personal_requests,
+                             projects, workflow_notifications)
 
 
 DASHBOARDS = {
@@ -31,6 +32,8 @@ CRM_PAGES = {
     'Projects & Tasks': (projects.show, ':material/folder_open:'),
     'Contacts & Partners': (crm_contacts.show, ':material/contacts:'),
     'Reports & Activity': (crm_reports.show, ':material/monitoring:'),
+    'My Requests': (personal_requests.show, ':material/assignment_ind:'),
+    'Notifications': (workflow_notifications.show, ':material/notifications:'),
 }
 HR_PAGES = {
     'HR Inbox': (hr_inbox.show, ':material/inbox:'),
@@ -39,6 +42,7 @@ HR_PAGES = {
     'Payroll': (payroll.show_workspace, ':material/payments:'),
     'Onboarding & Offboarding': (hr_lifecycle.show, ':material/checklist:'),
     'Reports & Activity': (hr_reports.show, ':material/monitoring:'),
+    'Notifications': (workflow_notifications.show, ':material/notifications:'),
 }
 HOSTED_SESSION_KEY = 'workforce_hosted_session'
 HOSTED_COMPANY_ACCESS_KEY = 'workforce_hosted_company_access'
@@ -68,6 +72,10 @@ def select_page(page):
         st.session_state.pop('hr_inbox_tab', None)
     if page == 'Onboarding & Offboarding':
         st.session_state.pop('hr_lifecycle_tab', None)
+    if page == 'Time & Leave':
+        st.session_state.pop('hr_time_tab', None)
+    if page == 'My Requests':
+        st.session_state.pop('crm_personal_tab', None)
     if page == 'Payroll':
         st.session_state.pop('payroll_open_section', None)
         st.session_state.pop('payroll_focus', None)
@@ -208,7 +216,7 @@ def login(store, company, *, hosted):
         switch_company(hosted=hosted)
 
 
-def sidebar(module, person, company, current, *, hosted_store=None):
+def sidebar(module, person, company, current, unread, *, hosted_store=None):
     with st.sidebar:
         brand()
         if company:
@@ -223,6 +231,8 @@ def sidebar(module, person, company, current, *, hosted_store=None):
             pages = [('Dashboard', 'HRM Dashboard', ':material/dashboard:'),
                      *((page, page, icon) for page, (_, icon) in HR_PAGES.items())]
         for name, title, icon in pages:
+            if name == 'Notifications' and unread:
+                title = f'Notifications ({unread})'
             st.button(title, key=f'nav_{name}', icon=icon, width='stretch',
                       type='primary' if name == current else 'tertiary', on_click=select_page, args=(name,))
         with st.container(key='sidebar-account'):
@@ -247,7 +257,7 @@ def header(store, today, person, module, page):
     sales = module == 'CRM' and is_sales(person['department'])
     left, right = st.columns([3, 2], vertical_alignment='center')
     search = ''
-    if page != 'People':
+    if page not in ('People', 'My Requests', 'Notifications'):
         placeholder = 'Search employees…'
         if module == 'CRM':
             placeholder = 'Search leads…' if sales else 'Search department records…'
@@ -282,7 +292,7 @@ def header(store, today, person, module, page):
 
 
 @st.fragment(run_every=2.0)
-def refresh_dashboard(store, revision, rendered_day, session, token, company, access_token):
+def refresh_workspace(store, revision, rendered_day, session, token, company, access_token):
     if (company_access.lookup(access_token) != company or sessions.lookup(store, token) != session
             or store.revision() != revision or date.today() != rendered_day):
         st.rerun()
@@ -290,7 +300,7 @@ def refresh_dashboard(store, revision, rendered_day, session, token, company, ac
 
 def clear_employee_state():
     for key in ('page', 'global_search', 'notice', 'crm_focus', 'hr_lifecycle_tab', 'hr_inbox_tab', 'people_focus',
-                'payroll_open_section', 'payroll_focus', HOSTED_SESSION_KEY):
+                'payroll_open_section', 'payroll_focus', 'hr_time_tab', 'crm_personal_tab', HOSTED_SESSION_KEY):
         st.session_state.pop(key, None)
 
 
@@ -326,6 +336,7 @@ def main(*, hosted=False):
         login(store, company_key, hosted=hosted)
         return
     today = date.today()
+    hr_workflows.ensure_schema(store)
     revision = store.revision()
     dataset = store.one("SELECT value FROM settings WHERE key = 'dataset'")
     company = dataset['value'].partition(' · ')[0] if dataset else None
@@ -342,7 +353,8 @@ def main(*, hosted=False):
     if page not in valid_pages:
         page = 'Dashboard'
     st.session_state['page'] = page
-    sidebar(module, person, company, page, hosted_store=store if hosted else None)
+    unread = hr_workflows.unread_count(store, person['id'])
+    sidebar(module, person, company, page, unread, hosted_store=store if hosted else None)
     header(store, today, person, module, page)
     notice = st.session_state.pop('notice', None)
     if notice:
@@ -353,6 +365,7 @@ def main(*, hosted=False):
             with st.container(key='workspace-dashboard'):
                 DASHBOARDS[module](store, today, person)
                 dashboard.activity_and_projects(store, today, person, module)
-                refresh_dashboard(store, revision, today, session, token, company_key, access_token)
         else:
             pages[page][0](store, today, person)
+    if page in ('Dashboard', 'HR Inbox', 'Notifications', 'Onboarding & Offboarding', 'My Requests', 'Time & Leave'):
+        refresh_workspace(store, revision, today, session, token, company_key, access_token)

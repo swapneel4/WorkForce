@@ -3,6 +3,7 @@ from datetime import date
 import streamlit as st
 
 from workforce.database import hr_records as hr
+from workforce.database import hr_workflows as workflows
 from workforce.domain import manages_hr
 from workforce.ui.components import cards, choose, heading, save, table
 from workforce.views.hr_time import CORRECTION_COLUMNS, LEAVE_COLUMNS, correction_label, leave_label
@@ -31,13 +32,15 @@ def leave_review(store, today, actor, pending):
     if row['reason']:
         st.text(row['reason'])
     st.caption(' · '.join(by_year) if by_year else 'No working days in this request.')
-    left, right = st.columns(2)
-    approved = left.button('Approve leave', type='primary', icon=':material/check_circle:')
-    rejected = right.button('Reject leave', icon=':material/cancel:')
-    if approved or rejected:
-        decision = 'Approved' if approved else 'Rejected'
-        save(lambda: store.review_leave(selection, decision, actor['id']),
-             f"Leave {decision.lower()} · {row['name']} · #{selection}.")
+    with st.form(f'leave_review_{selection}'):
+        note = st.text_input('Leave review note', max_chars=250, help='Required when rejecting a request.')
+        left, right = st.columns(2)
+        approved = left.form_submit_button('Approve leave', type='primary')
+        rejected = right.form_submit_button('Reject leave')
+        if approved or rejected:
+            decision = 'Approved' if approved else 'Rejected'
+            save(lambda: workflows.review_leave(store, selection, decision, actor['id'], note),
+                 f"Leave {decision.lower()} · {row['name']} · #{selection}. The requester was notified.")
 
 
 def correction_review(store, today, actor, pending):

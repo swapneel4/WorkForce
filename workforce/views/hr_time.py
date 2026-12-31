@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import streamlit as st
 
 from workforce.database import hr_records as hr
+from workforce.database import hr_workflows as workflows
 from workforce.domain import manages_hr
 from workforce.ui.components import choose, cleaned, employee_label, heading, save, table
 
@@ -93,10 +94,10 @@ def leave_request_form(store, employee, today, row=None):
         reason = st.text_input('Reason', row['reason'] if row else '', max_chars=250)
         if st.form_submit_button('Save request changes' if row else 'Submit leave request', type='primary'):
             if row is None:
-                save(lambda: store.request_leave(employee['id'], first, last, category, reason.strip()),
-                     f"Leave request submitted · {employee['name']}.")
+                save(lambda: store.request_leave(employee['id'], first, last, category, cleaned(reason, 'Reason')),
+                     f"Leave request submitted · {employee['name']}. HR Management can review it in HR Inbox.")
             else:
-                save(lambda: store.update_leave(row['id'], employee['id'], first, last, category, reason.strip()),
+                save(lambda: store.update_leave(row['id'], employee['id'], first, last, category, cleaned(reason, 'Reason')),
                      f"Leave request updated · {employee['name']}.")
 
 
@@ -110,8 +111,20 @@ def leave_panel(store, today, employee, month, actor):
     requests = hr.leave_rows(store, employee['id'])
     in_month = [row for row in requests if row['start_on'] < end.isoformat() and row['end_on'] >= first.isoformat()]
     status = st.selectbox('Leave status', ('Pending', 'Approved', 'Rejected'), index=None, placeholder='All statuses')
-    table([row for row in in_month if status is None or row['status'] == status], LEAVE_COLUMNS,
+    visible = [row for row in in_month if status is None or row['status'] == status]
+    table(visible, LEAVE_COLUMNS,
           'No leave requests match this month and status.')
+    opened = choose('View leave request', requests, leave_label,
+                    key=f"leave_request_detail_{employee['id']}", placeholder='Choose a request')
+    if opened is not None:
+        row = next(row for row in requests if row['id'] == opened)
+        st.subheader(f"Leave request #{opened} · {row['status']}", anchor=False)
+        st.write(f"{row['category']} leave · {row['start_on']} to {row['end_on']}")
+        if row['reason']:
+            st.text(row['reason'])
+        history = workflows.leave_history(store, opened, employee['id'])
+        table(history, {'decision': 'Decision', 'reviewer': 'Reviewed by', 'note': 'Review note', 'decided_at': 'Time'},
+              'This request has no recorded review history yet.')
     if employee['status'] == 'Active':
         with st.expander('Request leave', icon=':material/event_available:'):
             leave_request_form(store, employee, today)
@@ -129,7 +142,8 @@ def leave_panel(store, today, employee, month, actor):
                 selected = choose('Reviewed request', reviewed, lambda row: f"{leave_label(row)} · {row['status']}",
                                   key=f"hr_reviewed_leave_{employee['id']}", placeholder='Choose a reviewed request')
                 if st.button('Return to pending', disabled=selected is None):
-                    save(lambda: store.reopen_leave(selected, actor['id']), f"Leave returned to pending · {employee['name']}.")
+                    save(lambda: workflows.reopen_leave(store, selected, actor['id']),
+                         f"Leave returned to pending · {employee['name']}. The requester was notified.")
         approved = store.all('''
             SELECT l.*, e.name FROM leave_requests l JOIN employees e ON e.id = l.employee_id
             WHERE l.status = 'Approved' AND l.start_on < ? AND l.end_on >= ? ORDER BY l.start_on, e.name
@@ -180,14 +194,18 @@ def show(store, today, actor):
     heading('Time & Leave', 'Attendance calendars, leave balances and request history.')
     manager = manages_hr(actor)
     month_filter, employee_filter = st.columns(2)
-    month = month_filter.date_input('Reporting month', today.replace(day=1), key='hr_time_month').replace(day=1)
+    month_default = None if 'hr_time_month' in st.session_state else today.replace(day=1)
+    month = (month_filter.date_input('Reporting month', month_default, key='hr_time_month') or today).replace(day=1)
     employee = actor
     if manager:
         people = store.employees()
         with employee_filter:
-            selected = choose('Employee', people, employee_label, selected=actor['id'], key='hr_time_employee')
-        employee = next(row for row in people if row['id'] == selected)
-    attendance, leave, calendar = st.tabs(['Attendance', 'Leave', 'Holiday calendar'])
+            default_employee = None if 'hr_time_employee' in st.session_state else actor['id']
+            selected = choose('Employee', people, employee_label, selected=default_employee, key='hr_time_employee',
+                              placeholder='Choose an employee')
+        employee = next((row for row in people if row['id'] == selected), actor)
+    attendance, leave, calendar = st.tabs(['Attendance', 'Leave', 'Holiday calendar'],
+                                         default=st.session_state.get('hr_time_tab', 'Attendance'))
     with attendance:
         attendance_calendar(store, today, employee, month, manager, actor)
         correction_form(store, actor, today)
