@@ -4,8 +4,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 
+from workforce.companies import DEFAULT_COMPANY, company_cookie, read_company_cookie
+from workforce.company_workspaces import available_companies, company_workspace
 from workforce.database import accounts, sessions
-from workforce.workspace import open_workspace
 
 
 def _origin(request):
@@ -35,10 +36,16 @@ async def _fields(request):
     return {key: values[0] for key, values in parse_qs(content.decode('utf-8'), max_num_fields=5).items()}
 
 
-def _issue(module, username, password, remember, previous_token):
-    store = open_workspace()
+def _issue(company, module, username, password, remember, previous_cookie):
+    store = company_workspace(company)
     signed_in = accounts.authenticate(store, module, username, password)
-    return sessions.create(store, signed_in, remember, previous_token) if signed_in else None
+    if signed_in is None:
+        return None
+    previous_company, previous_token = read_company_cookie(previous_cookie)
+    token = sessions.create(store, signed_in, remember, previous_token if previous_company == company else None)
+    if token and previous_token and previous_company != company and previous_company in available_companies():
+        sessions.revoke(company_workspace(previous_company), previous_token)
+    return token
 
 
 async def sign_in(request):
@@ -52,20 +59,25 @@ async def sign_in(request):
     module = fields.get('module')
     if module not in ('CRM', 'HRMS'):
         return PlainTextResponse('Choose a workspace.', status_code=400)
+    company = fields.get('company', DEFAULT_COMPANY)
+    if company not in available_companies():
+        return PlainTextResponse('Choose a company.', status_code=400)
     remember = fields.get('remember') == '1'
-    token = await run_in_threadpool(_issue, module, fields.get('username', '')[:180], fields.get('password', ''), remember,
-                                    request.cookies.get(sessions.COOKIE_NAME))
+    token = await run_in_threadpool(_issue, company, module, fields.get('username', '')[:180], fields.get('password', ''),
+                                    remember, request.cookies.get(sessions.COOKIE_NAME))
     if token is None:
-        return _reply(request, f'?login_error={module}')
+        return _reply(request, f'?company={company}&login_error={module}')
     response = _reply(request)
-    response.set_cookie(sessions.COOKIE_NAME, token, max_age=sessions.REMEMBER_SECONDS if remember else None,
+    response.set_cookie(sessions.COOKIE_NAME, company_cookie(company, token), max_age=sessions.REMEMBER_SECONDS if remember else None,
                         path=request.scope.get('root_path', '') or '/', httponly=True, samesite='lax',
                         secure=origin.scheme == 'https' or request.url.scheme == 'https')
     return response
 
 
-def _revoke(token):
-    sessions.revoke(open_workspace(), token)
+def _revoke(cookie):
+    company, token = read_company_cookie(cookie)
+    if token and company in available_companies():
+        sessions.revoke(company_workspace(company), token)
 
 
 async def sign_out(request):

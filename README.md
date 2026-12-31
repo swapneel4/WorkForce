@@ -2,11 +2,11 @@
 
 ## Cloud viva demo
 
-This is the cloud edition of the WorkForce college project. It creates its own fictional CRM and HRM records and offers the employee picker on first startup. Use the sample password `1234567890` with a fictional employee account.
+This is the cloud edition of the WorkForce college project. Choose Honda India, Shoei, or Brembo on the login page, then choose CRM or HRM and select an employee. Use the sample password `1234567890`. The company name appears in the sidebar after sign-in. Sign out to switch companies.
 
 The hosted sign-in lasts for the active Streamlit tab session. Reloading or reopening the app can require signing in again.
 
-The fictional dataset covers all 11 departments. CRM has linked partners, project milestones and approval decisions. HRM has reporting lines, leave requests, attendance corrections, checklists, salary structures and six months of payroll examples. Select the next pay month in **Payroll → Prepare** to try payslip generation and deduction review.
+Each company's fictional dataset covers all 11 departments and is stored in a separate SQLite file. Shoei's data features helmet dealers, visor design, and rider support. Brembo's data features brake systems, caliper testing, and workshop partners. CRM has linked partners, project milestones and approval decisions. HRM has reporting lines, leave requests, attendance corrections, checklists, salary structures and six months of payroll examples. Select the next pay month in **Payroll → Prepare** to try payslip generation and deduction review.
 
 The CRM sidebar includes the existing department dashboard, Work Queue, Department Records, Approvals, Projects & Tasks, Contacts & Partners, and Reports & Activity. Employees and managers see their assigned work. VPs and CXOs review records and assign work across their own department.
 

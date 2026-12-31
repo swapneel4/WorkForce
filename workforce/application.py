@@ -5,6 +5,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from workforce.companies import COMPANIES, DEFAULT_COMPANY, read_company_cookie
+from workforce.company_workspaces import available_companies, company_workspace, employee_roster
 from workforce.database import accounts, department_crm, projects as project_data, sessions
 from workforce.database.activity import activity_scope
 from workforce.domain import crm_owner, is_executive, manages_hr, workspace_for
@@ -13,7 +15,6 @@ from workforce.services.reporting import crm_leads
 from workforce.ui.components import heading, table
 from workforce.views import (crm, crm_approvals, crm_contacts, crm_queue, crm_reports, dashboard, employee_data,
                              hr_dashboard, hr_inbox, hr_lifecycle, hr_reports, hr_time, payroll, projects)
-from workforce.workspace import open_workspace
 
 
 DASHBOARDS = {
@@ -37,6 +38,7 @@ HR_PAGES = {
     'Reports & Activity': (hr_reports.show, ':material/monitoring:'),
 }
 HOSTED_SESSION_KEY = 'workforce_hosted_session'
+HOSTED_COMPANY_KEY = 'workforce_hosted_company'
 
 
 @st.cache_data(show_spinner=False)
@@ -84,9 +86,9 @@ def employee_picker(module, people):
     return f'<label>Employee<select name="username" autocomplete="username" required>{"".join(options)}</select></label>'
 
 
-def hosted_login_form(store, module, people):
+def hosted_login_form(store, company, module, people):
     label = 'CRM' if module == 'CRM' else 'HRM'
-    form_key = f'hosted_login_{module}_{"roster" if people else "email"}'
+    form_key = f'hosted_login_{company}_{module}_{"roster" if people else "email"}'
     with st.form(form_key, clear_on_submit=True, border=False):
         if people:
             roster = {person['email']: person for person in people}
@@ -108,19 +110,21 @@ def hosted_login_form(store, module, people):
         token = sessions.create(store, session, remember=False)
         if token:
             st.session_state[HOSTED_SESSION_KEY] = token
+            st.session_state[HOSTED_COMPANY_KEY] = company
             st.rerun()
-    st.error('Sign-in failed. Check your employee account, password, and workspace.')
+    st.error('Sign-in failed. Check your company, employee account, password, and workspace.')
 
 
-def login_form(module, people=(), hosted_store=None):
+def login_form(company, module, people=(), hosted_store=None):
     if hosted_store is not None:
-        hosted_login_form(hosted_store, module, people)
+        hosted_login_form(hosted_store, company, module, people)
         return
     label = 'CRM' if module == 'CRM' else 'HRM'
     identity = employee_picker(module, people) if people else '''<label>Work email
         <input type="email" name="username" autocomplete="username" maxlength="180" required>
     </label>'''
     st.html(f'''<form class="wf-auth-form" action="workforce/session/login" method="post">
+        <input type="hidden" name="company" value="{escape(company)}">
         <input type="hidden" name="module" value="{module}">
         {identity}
         <label>Password
@@ -131,27 +135,36 @@ def login_form(module, people=(), hosted_store=None):
     </form>''')
 
 
-def login(store, company, *, hosted=False):
+def login(*, hosted=False):
     failed_module = None if hosted else st.query_params.get('login_error')
-    hosted_store = store if hosted else None
-    roster = accounts.login_roster(store)
+    available = available_companies()
+    requested = st.query_params.get('company', DEFAULT_COMPANY)
+    initial = available.index(requested) if requested in available else 0
     with st.container(key='login-card'):
         with st.container(key='login-intro'):
             brand()
-            heading('Login', 'Sign in with your WorkForce account.')
+            heading('Login', 'Choose your company and sign in.')
+        company = st.selectbox('Company', available, index=initial, format_func=lambda key: COMPANIES[key].name,
+                               key='login_company') if len(available) > 1 else available[0]
+        try:
+            with st.spinner(f'Opening {COMPANIES[company].name}…'):
+                store = company_workspace(company, hosted=hosted)
+        except ValueError as error:
+            st.error(str(error))
+            return
+        hosted_store = store if hosted else None
+        roster = employee_roster(store, company)
         crm_tab, hrm_tab = st.tabs(['CRM Login', 'HRM Login'], default='HRM Login' if failed_module == 'HRMS' else 'CRM Login')
         for module, tab in (('CRM', crm_tab), ('HRMS', hrm_tab)):
             with tab:
                 people = [person for person in roster if workspace_for(person['department']) == module]
                 sample_people = [person for person in people if person['sample_account']]
-                login_form(module, sample_people, hosted_store)
+                login_form(company, module, sample_people, hosted_store)
                 if sample_people and len(sample_people) < len(people):
                     with st.expander('Sign in with work email'):
-                        login_form(module, hosted_store=hosted_store)
-                if failed_module == module:
-                    st.error('Sign-in failed. Check your employee account, password, and workspace.')
-        if company:
-            st.html(f'<div class="wf-login-dataset">{escape(company)}</div>')
+                        login_form(company, module, hosted_store=hosted_store)
+                if failed_module == module and requested == company:
+                    st.error('Sign-in failed. Check your company, employee account, password, and workspace.')
 
 
 def sidebar(module, person, company, current, *, hosted_store=None):
@@ -179,6 +192,7 @@ def sidebar(module, person, company, current, *, hosted_store=None):
             elif st.button('Sign out', key='hosted_sign_out', type='tertiary', width='stretch'):
                 sessions.revoke(hosted_store, st.session_state.get(HOSTED_SESSION_KEY))
                 st.session_state.pop(HOSTED_SESSION_KEY, None)
+                st.session_state.pop(HOSTED_COMPANY_KEY, None)
                 st.rerun()
             elevated = is_executive(person) if module == 'CRM' else manages_hr(person)
             access = 'Manager access' if elevated else 'Employee access'
@@ -237,24 +251,31 @@ def main(*, hosted=False):
     st.set_page_config(page_title='WorkForce', page_icon='💼', layout='wide', initial_sidebar_state='auto')
     css = (Path(__file__).parent / 'ui' / 'styles.css').read_text(encoding='utf-8')
     st.html(f'<style>{css}\n{office_watermark_style()}</style>')
-    try:
-        store = open_workspace()
-    except ValueError as error:
-        st.error(str(error))
+    if hosted:
+        company_key = st.session_state.get(HOSTED_COMPANY_KEY, DEFAULT_COMPANY)
+        token = st.session_state.get(HOSTED_SESSION_KEY)
+    else:
+        company_key, token = read_company_cookie(st.context.cookies.get(sessions.COOKIE_NAME))
+    store = None
+    session = None
+    if token and company_key in available_companies():
+        try:
+            store = company_workspace(company_key, hosted=hosted)
+            session = sessions.lookup(store, token)
+        except ValueError as error:
+            st.error(str(error))
+            return
+    person = accounts.session_employee(store, session) if session and session[0] in DASHBOARDS else None
+    if person is None:
+        for key in ('page', 'global_search', 'notice', 'crm_focus', 'hr_lifecycle_tab', 'hr_inbox_tab', 'people_focus',
+                    'payroll_open_section', 'payroll_focus', HOSTED_SESSION_KEY, HOSTED_COMPANY_KEY):
+            st.session_state.pop(key, None)
+        login(hosted=hosted)
         return
     today = date.today()
     revision = store.revision()
     dataset = store.one("SELECT value FROM settings WHERE key = 'dataset'")
     company = dataset['value'].partition(' · ')[0] if dataset else None
-    token = st.session_state.get(HOSTED_SESSION_KEY) if hosted else st.context.cookies.get(sessions.COOKIE_NAME)
-    session = sessions.lookup(store, token)
-    person = accounts.session_employee(store, session) if session and session[0] in DASHBOARDS else None
-    if person is None:
-        for key in ('page', 'global_search', 'notice', 'crm_focus', 'hr_lifecycle_tab', 'hr_inbox_tab', 'people_focus',
-                    'payroll_open_section', 'payroll_focus', HOSTED_SESSION_KEY):
-            st.session_state.pop(key, None)
-        login(store, company, hosted=hosted)
-        return
     module = session[0]
     page = st.session_state.get('page', 'Dashboard')
     if module == 'CRM':
