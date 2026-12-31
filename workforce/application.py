@@ -80,7 +80,7 @@ def company_login(*, hosted):
         if hosted:
             with st.form('hosted_company_login', clear_on_submit=True, border=False):
                 username = st.text_input('Admin username', max_chars=80)
-                password = st.text_input('Admin password', type='password', max_chars=128)
+                password = st.text_input('Admin access code or password', type='password', max_chars=128)
                 submitted = st.form_submit_button('Open company portal', type='primary', width='stretch')
             if submitted:
                 token = company_access.issue(username, password, remember=False)
@@ -93,7 +93,7 @@ def company_login(*, hosted):
                 <label>Admin username
                     <input name="username" autocomplete="username" maxlength="80" required>
                 </label>
-                <label>Admin password
+                <label>Admin access code or password
                     <input type="password" name="password" autocomplete="current-password" maxlength="128" required>
                 </label>
                 <label class="wf-remember"><input type="checkbox" name="remember" value="1" checked> Keep this company open on this browser</label>
