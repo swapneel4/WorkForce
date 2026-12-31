@@ -6,7 +6,8 @@ from starlette.routing import Route
 
 from workforce.companies import DEFAULT_COMPANY, company_cookie, read_company_cookie
 from workforce.company_workspaces import available_companies, company_workspace
-from workforce.database import accounts, sessions
+from workforce.database import sessions
+from workforce.login_access import LOGIN_TYPES, authenticate_login
 
 
 def _origin(request):
@@ -36,9 +37,9 @@ async def _fields(request):
     return {key: values[0] for key, values in parse_qs(content.decode('utf-8'), max_num_fields=5).items()}
 
 
-def _issue(company, module, username, password, remember, previous_cookie):
+def _issue(company, login_type, username, password, remember, previous_cookie):
     store = company_workspace(company)
-    signed_in = accounts.authenticate(store, module, username, password)
+    signed_in = authenticate_login(store, login_type, username, password)
     if signed_in is None:
         return None
     previous_company, previous_token = read_company_cookie(previous_cookie)
@@ -56,17 +57,17 @@ async def sign_in(request):
         fields = await _fields(request)
     except (UnicodeError, ValueError):
         return PlainTextResponse('Invalid sign-in form.', status_code=400)
-    module = fields.get('module')
-    if module not in ('CRM', 'HRMS'):
-        return PlainTextResponse('Choose a workspace.', status_code=400)
+    login_type = fields.get('login_type')
+    if login_type not in LOGIN_TYPES:
+        return PlainTextResponse('Choose a login type.', status_code=400)
     company = fields.get('company', DEFAULT_COMPANY)
     if company not in available_companies():
         return PlainTextResponse('Choose a company.', status_code=400)
     remember = fields.get('remember') == '1'
-    token = await run_in_threadpool(_issue, company, module, fields.get('username', '')[:180], fields.get('password', ''),
+    token = await run_in_threadpool(_issue, company, login_type, fields.get('username', '')[:180], fields.get('password', ''),
                                     remember, request.cookies.get(sessions.COOKIE_NAME))
     if token is None:
-        return _reply(request, f'?company={company}&login_error={module}')
+        return _reply(request, f'?company={company}&login_error={login_type}')
     response = _reply(request)
     response.set_cookie(sessions.COOKIE_NAME, company_cookie(company, token), max_age=sessions.REMEMBER_SECONDS if remember else None,
                         path=request.scope.get('root_path', '') or '/', httponly=True, samesite='lax',

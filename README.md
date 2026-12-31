@@ -2,7 +2,7 @@
 
 ## Cloud viva demo
 
-This is the cloud edition of the WorkForce college project. Choose Honda India, Shoei, or Brembo on the login page, then choose CRM or HRM and select an employee. Use the sample password `1234567890`. The company name appears in the sidebar after sign-in. Sign out to switch companies.
+This is the cloud edition of the WorkForce college project. Choose Honda India, Shoei, or Brembo on the login page, then choose **CRM Management**, **CRM Employee**, **HRM Management**, or **HRM Employee**. The employee dropdown shows the accounts for that company and login type. Use the sample password `1234567890`. The company name appears in the sidebar after sign-in. Sign out to switch companies.
 
 The hosted sign-in lasts for the active Streamlit tab session. Reloading or reopening the app can require signing in again.
 

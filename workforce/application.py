@@ -9,7 +9,8 @@ from workforce.companies import COMPANIES, DEFAULT_COMPANY, read_company_cookie
 from workforce.company_workspaces import available_companies, company_workspace, employee_roster
 from workforce.database import accounts, department_crm, projects as project_data, sessions
 from workforce.database.activity import activity_scope
-from workforce.domain import crm_owner, is_executive, manages_hr, workspace_for
+from workforce.domain import crm_owner, is_executive, manages_hr
+from workforce.login_access import DEFAULT_LOGIN_TYPE, LOGIN_TYPES, SIGN_IN_ERROR, authenticate_login, login_type_for
 from workforce.services.crm_functions import is_sales
 from workforce.services.reporting import crm_leads
 from workforce.ui.components import heading, table
@@ -70,15 +71,13 @@ def select_page(page):
         st.session_state.pop('payroll_focus', None)
 
 
-def employee_picker(module, people):
+def employee_picker(people):
     groups = {}
     for person in people:
-        elevated = is_executive(person) if module == 'CRM' else manages_hr(person)
-        access = 'Manager access' if elevated else 'Employee access'
-        groups.setdefault((person['department_label'], access), []).append(person)
+        groups.setdefault(person['department_label'], []).append(person)
     options = ['<option value="" selected disabled>Choose an employee</option>']
-    for (department, access), members in sorted(groups.items()):
-        options.append(f'<optgroup label="{escape(department)} · {escape(access)}">')
+    for department, members in sorted(groups.items()):
+        options.append(f'<optgroup label="{escape(department)}">')
         for person in members:
             options.append(f'<option value="{escape(person["email"])}">{escape(person["name"])} · '
                            f'{escape(person["title"])}</option>')
@@ -86,9 +85,8 @@ def employee_picker(module, people):
     return f'<label>Employee<select name="username" autocomplete="username" required>{"".join(options)}</select></label>'
 
 
-def hosted_login_form(store, company, module, people):
-    label = 'CRM' if module == 'CRM' else 'HRM'
-    form_key = f'hosted_login_{company}_{module}_{"roster" if people else "email"}'
+def hosted_login_form(store, company, login_type, people):
+    form_key = f'hosted_login_{company}_{login_type}_{"roster" if people else "email"}'
     with st.form(form_key, clear_on_submit=True, border=False):
         if people:
             roster = {person['email']: person for person in people}
@@ -102,41 +100,42 @@ def hosted_login_form(store, company, module, people):
         else:
             username = st.text_input('Work email', max_chars=180)
         password = st.text_input('Password', type='password', max_chars=128)
-        submitted = st.form_submit_button(f'Sign in to {label}', type='primary', width='stretch')
+        submitted = st.form_submit_button('Sign in', type='primary', width='stretch')
     if not submitted:
         return
-    session = accounts.authenticate(store, module, username or '', password)
+    session = authenticate_login(store, login_type, username or '', password)
     if session:
         token = sessions.create(store, session, remember=False)
         if token:
             st.session_state[HOSTED_SESSION_KEY] = token
             st.session_state[HOSTED_COMPANY_KEY] = company
             st.rerun()
-    st.error('Sign-in failed. Check your company, employee account, password, and workspace.')
+    st.error(SIGN_IN_ERROR)
 
 
-def login_form(company, module, people=(), hosted_store=None):
+def login_form(company, login_type, people=(), hosted_store=None):
     if hosted_store is not None:
-        hosted_login_form(hosted_store, company, module, people)
+        hosted_login_form(hosted_store, company, login_type, people)
         return
-    label = 'CRM' if module == 'CRM' else 'HRM'
-    identity = employee_picker(module, people) if people else '''<label>Work email
+    identity = employee_picker(people) if people else '''<label>Work email
         <input type="email" name="username" autocomplete="username" maxlength="180" required>
     </label>'''
     st.html(f'''<form class="wf-auth-form" action="workforce/session/login" method="post">
         <input type="hidden" name="company" value="{escape(company)}">
-        <input type="hidden" name="module" value="{module}">
+        <input type="hidden" name="login_type" value="{login_type}">
         {identity}
         <label>Password
             <input type="password" name="password" autocomplete="current-password" maxlength="128" required>
         </label>
         <label class="wf-remember"><input type="checkbox" name="remember" value="1" checked> Keep me signed in on this browser</label>
-        <button type="submit">Sign in to {label}</button>
+        <button type="submit">Sign in</button>
     </form>''')
 
 
 def login(*, hosted=False):
-    failed_module = None if hosted else st.query_params.get('login_error')
+    failed_login = None if hosted else st.query_params.get('login_error')
+    login_types = tuple(LOGIN_TYPES)
+    selected_login = failed_login if failed_login in LOGIN_TYPES else DEFAULT_LOGIN_TYPE
     available = available_companies()
     requested = st.query_params.get('company', DEFAULT_COMPANY)
     initial = available.index(requested) if requested in available else 0
@@ -146,6 +145,9 @@ def login(*, hosted=False):
             heading('Login', 'Choose your company and sign in.')
         company = st.selectbox('Company', available, index=initial, format_func=lambda key: COMPANIES[key].name,
                                key='login_company') if len(available) > 1 else available[0]
+        login_type = st.radio('Login type', login_types, index=login_types.index(selected_login),
+                              format_func=lambda key: LOGIN_TYPES[key].label, key='login_type')
+        st.caption(LOGIN_TYPES[login_type].audience)
         try:
             with st.spinner(f'Opening {COMPANIES[company].name}…'):
                 store = company_workspace(company, hosted=hosted)
@@ -153,18 +155,14 @@ def login(*, hosted=False):
             st.error(str(error))
             return
         hosted_store = store if hosted else None
-        roster = employee_roster(store, company)
-        crm_tab, hrm_tab = st.tabs(['CRM Login', 'HRM Login'], default='HRM Login' if failed_module == 'HRMS' else 'CRM Login')
-        for module, tab in (('CRM', crm_tab), ('HRMS', hrm_tab)):
-            with tab:
-                people = [person for person in roster if workspace_for(person['department']) == module]
-                sample_people = [person for person in people if person['sample_account']]
-                login_form(company, module, sample_people, hosted_store)
-                if sample_people and len(sample_people) < len(people):
-                    with st.expander('Sign in with work email'):
-                        login_form(company, module, hosted_store=hosted_store)
-                if failed_module == module and requested == company:
-                    st.error('Sign-in failed. Check your company, employee account, password, and workspace.')
+        people = [person for person in employee_roster(store, company) if login_type_for(person) == login_type]
+        sample_people = [person for person in people if person['sample_account']]
+        login_form(company, login_type, sample_people, hosted_store)
+        if sample_people and len(sample_people) < len(people):
+            with st.expander('Sign in with work email'):
+                login_form(company, login_type, hosted_store=hosted_store)
+        if failed_login == login_type and requested == company:
+            st.error(SIGN_IN_ERROR)
 
 
 def sidebar(module, person, company, current, *, hosted_store=None):
