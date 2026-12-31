@@ -10,8 +10,10 @@ _HASH_ITERATIONS = 600_000
 _MAX_ATTEMPTS = 5
 _LOCK_SECONDS = 15 * 60
 _DUMMY_SALT = token_bytes(16)
-SAMPLE_PASSWORD = '1234567890'
+SAMPLE_PASSWORD = '1234'
 SAMPLE_EMAIL_SUFFIX = '@honda-demo.example'
+_SAMPLE_PASSWORD_VERSION = '2'
+_SAMPLE_PASSWORD_SETTING = "SELECT value FROM settings WHERE key = 'sample_password_version'"
 _REPLACE_CREDENTIALS = '''
     INSERT INTO employee_credentials (employee_id, salt, password_hash) VALUES (?, ?, ?)
     ON CONFLICT(employee_id) DO UPDATE SET salt = excluded.salt, password_hash = excluded.password_hash,
@@ -30,25 +32,34 @@ def password_fields(password):
     return salt, _hash(password, salt)
 
 
-def set_sample_passwords(store):
+def set_sample_passwords(store, *, email_suffix=SAMPLE_EMAIL_SUFFIX, only_if_outdated=False):
+    if only_if_outdated and store.one(_SAMPLE_PASSWORD_SETTING) == {'value': _SAMPLE_PASSWORD_VERSION}:
+        return []
     mode = store.one("SELECT value FROM settings WHERE key = 'mode'")
     if not mode or mode['value'] != 'demo':
         raise ValueError('Sample login requires a workspace initialized with the fictional roster.')
     roster = store.all('''
         SELECT e.id, e.name, e.email, e.title, d.name AS department FROM employees e
         JOIN departments d ON d.id = e.department_id
-        WHERE e.status = 'Active' AND e.email LIKE ? ORDER BY d.name, e.name
-    ''', (f'%{SAMPLE_EMAIL_SUFFIX}',))
+        WHERE e.email LIKE ? AND (e.status = 'Active' OR (? AND EXISTS (
+            SELECT 1 FROM employee_credentials c WHERE c.employee_id = e.id
+        ))) ORDER BY d.name, e.name
+    ''', (f'%{email_suffix}', only_if_outdated))
     if not roster:
+        if only_if_outdated:
+            return []
         raise ValueError('There are no active fictional employees to provision.')
     entries = []
     for person in roster:
         salt = token_bytes(16)
-        entries.append((salt, _hash(SAMPLE_PASSWORD, salt), person['id'], person['email']))
+        entries.append((salt, _hash(SAMPLE_PASSWORD, salt), person['id'], person['email'], only_if_outdated))
     with store.connect(write=True) as connection:
+        version = connection.execute(_SAMPLE_PASSWORD_SETTING).fetchone()
+        if only_if_outdated and version and version['value'] == _SAMPLE_PASSWORD_VERSION:
+            return []
         connection.executemany('''
             INSERT INTO employee_credentials (employee_id, salt, password_hash)
-            SELECT id, ?, ? FROM employees WHERE id = ? AND email = ? AND status = 'Active'
+            SELECT id, ?, ? FROM employees WHERE id = ? AND email = ? AND (status = 'Active' OR ?)
             ON CONFLICT(employee_id) DO UPDATE SET salt = excluded.salt, password_hash = excluded.password_hash,
                 revision = revision + 1, failed_attempts = 0, locked_until = 0
         ''', entries)
@@ -56,6 +67,10 @@ def set_sample_passwords(store):
             INSERT INTO settings VALUES ('sample_login', 'enabled')
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
         ''')
+        connection.execute('''
+            INSERT INTO settings VALUES ('sample_password_version', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        ''', (_SAMPLE_PASSWORD_VERSION,))
     return roster
 
 

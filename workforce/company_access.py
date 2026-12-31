@@ -1,12 +1,10 @@
-import os
 import sqlite3
 from contextlib import closing
 from hmac import compare_digest
 from secrets import token_urlsafe
 from time import time
 
-from workforce.companies import COMPANIES
-from workforce.company_workspaces import available_companies, company_workspace
+from workforce.company_workspaces import available_companies, company_workspace, is_demo_workspace
 from workforce.database.accounts import SAMPLE_PASSWORD
 from workforce.database.sessions import REMEMBER_SECONDS, SESSION_SECONDS, _token_hash
 from workforce.workspace import _account_setting, database_path
@@ -14,6 +12,7 @@ from workforce.workspace import _account_setting, database_path
 
 COMPANY_ACCESS_COOKIE = 'workforce_company_access'
 COMPANY_ACCESS_ERROR = 'Company sign-in failed. Check the company ID and password.'
+_PREVIOUS_SAMPLE_PASSWORD = '1234567890'
 
 
 def _access_path():
@@ -24,16 +23,6 @@ def company_admin_ids():
     return {f'{company}-admin': company for company in available_companies()}
 
 
-def _is_demo_workspace(company):
-    if os.environ.get('WORKFORCE_DEMO', '1') == '0':
-        return False
-    store = company_workspace(company)
-    settings = {row['key']: row['value'] for row in store.all(
-        "SELECT key, value FROM settings WHERE key IN ('mode', 'dataset')"
-    )}
-    return settings.get('mode') == 'demo' and settings.get('dataset') == f'{COMPANIES[company].name} · Fictional demo'
-
-
 def admin_company(username, password):
     if not password or len(password) > 128:
         return None
@@ -41,9 +30,12 @@ def admin_company(username, password):
     if company is None:
         return None
     expected = _account_setting(f'WORKFORCE_{company.upper()}_ADMIN_PASSWORD') or SAMPLE_PASSWORD
+    sample_login = expected in (SAMPLE_PASSWORD, _PREVIOUS_SAMPLE_PASSWORD)
+    if sample_login:
+        expected = SAMPLE_PASSWORD
     if not isinstance(expected, str) or not compare_digest(password.encode('utf-8'), expected.encode('utf-8')):
         return None
-    if expected == SAMPLE_PASSWORD and not _is_demo_workspace(company):
+    if sample_login and not is_demo_workspace(company_workspace(company), company):
         return None
     return company
 

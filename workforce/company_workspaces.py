@@ -1,7 +1,6 @@
 import os
 from datetime import date
 from functools import cache
-from secrets import token_bytes
 from threading import Lock
 
 from workforce.companies import COMPANIES, DEFAULT_COMPANY
@@ -29,15 +28,16 @@ def _open_demo_company(company, path):
 def company_workspace(company, *, hosted=False):
     if company not in available_companies():
         raise ValueError('Choose one of the available companies.')
-    if company == DEFAULT_COMPANY:
-        store = open_workspace()
-        if hosted and store.one("SELECT 1 FROM settings WHERE key = 'dataset' AND value LIKE 'Honda India%'"):
-            if not store.one("SELECT 1 FROM settings WHERE key = 'honda_workspace_examples_v1'"):
-                with store.connect(write=True) as connection:
-                    refresh_examples(connection, date.today())
-            enable_company_login(store, company)
-        return store
     with _PROVISION_LOCKS[company]:
+        if company == DEFAULT_COMPANY:
+            store = open_workspace()
+            if hosted and store.one("SELECT 1 FROM settings WHERE key = 'dataset' AND value LIKE 'Honda India%'"):
+                if not store.one("SELECT 1 FROM settings WHERE key = 'honda_workspace_examples_v1'"):
+                    with store.connect(write=True) as connection:
+                        refresh_examples(connection, date.today())
+            if hosted or store.one("SELECT 1 FROM settings WHERE key = 'sample_login' AND value = 'enabled'"):
+                enable_company_login(store, company)
+            return store
         primary = database_path()
         name = f'{primary.stem}.{company}.sqlite3' if os.environ.get('WORKFORCE_DB') else f'{company}_demo.sqlite3'
         store = _open_demo_company(company, primary.with_name(name))
@@ -45,24 +45,18 @@ def company_workspace(company, *, hosted=False):
     return store
 
 
+def is_demo_workspace(store, company):
+    if os.environ.get('WORKFORCE_DEMO', '1') == '0':
+        return False
+    settings = {row['key']: row['value'] for row in store.all(
+        "SELECT key, value FROM settings WHERE key IN ('mode', 'dataset')"
+    )}
+    return settings.get('mode') == 'demo' and settings.get('dataset') == f'{COMPANIES[company].name} · Fictional demo'
+
+
 def enable_company_login(store, company):
-    if store.one("SELECT 1 FROM settings WHERE key = 'sample_login' AND value = 'enabled'"):
-        return
-    suffix = f"%@{COMPANIES[company].email_domain}"
-    people = store.all('''
-        SELECT e.id FROM employees e WHERE e.email LIKE ? AND e.status = 'Active'
-          AND NOT EXISTS (SELECT 1 FROM employee_credentials c WHERE c.employee_id = e.id)
-    ''', (suffix,))
-    credentials = []
-    for person in people:
-        salt = token_bytes(16)
-        credentials.append((person['id'], salt, accounts._hash(accounts.SAMPLE_PASSWORD, salt)))
-    with store.connect(write=True) as connection:
-        connection.executemany('''
-            INSERT INTO employee_credentials (employee_id, salt, password_hash) VALUES (?, ?, ?)
-            ON CONFLICT(employee_id) DO NOTHING
-        ''', credentials)
-        connection.execute("INSERT INTO settings VALUES ('sample_login', 'enabled') ON CONFLICT DO NOTHING")
+    if is_demo_workspace(store, company):
+        accounts.set_sample_passwords(store, email_suffix=f'@{COMPANIES[company].email_domain}', only_if_outdated=True)
 
 
 def employee_roster(store, company):
