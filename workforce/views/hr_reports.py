@@ -19,7 +19,7 @@ def show(store, today, actor):
     leader = manages_hr(actor)
     heading('Reports & Activity', 'Monthly workforce reports and the history of saved changes.' if leader
             else 'Your attendance, leave, payroll and recent activity.')
-    period_filter, department_filter = st.columns(2)
+    period_filter, department_filter = st.columns(2, vertical_alignment='bottom')
     month = period_filter.date_input('Reporting month', today.replace(day=1), key='hr_reports_month').replace(day=1)
     end = hr.next_month(month)
     period = month.strftime('%Y-%m')

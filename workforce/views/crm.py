@@ -70,7 +70,7 @@ def leads_view(store, leads, employees, today, person, department_id, owner_scop
                      f'<strong>{len(rows)}</strong><small>{rupees(sum(row["value"] for row in rows), True)}</small></div>')
     st.html(f'<div class="wf-pipeline">{"".join(board)}</div>')
 
-    left, right = st.columns([2, 1])
+    left, right = st.columns([2, 1], vertical_alignment='bottom')
     query = left.text_input('Find leads', placeholder='Company or contact').strip().casefold()
     stage = right.selectbox('Filter by stage', ['All stages', *STAGES])
     rows = [{**row, 'amount': rupees(row['value'])} for row in leads

@@ -95,7 +95,7 @@ def show(store, today, actor):
                 employee_form(store, actor, department_records, employees)
     people = [{**row, 'code': f"WF-{row['id']:04d}"} for row in records.directory(store, actor)]
     departments = sorted({row['department'] for row in people})
-    search, department_filter, level_filter, status_filter = st.columns([2, 1, 1, 1])
+    search, department_filter, level_filter, status_filter = st.columns([2, 1, 1, 1], vertical_alignment='bottom')
     query = search.text_input('Search employee data', placeholder='Name, ID, function, joining date or salary', max_chars=150)
     department = department_filter.selectbox('Department', departments, index=None, placeholder='All departments')
     level = level_filter.selectbox('Job level', JOB_LEVELS, index=None, placeholder='All job levels')

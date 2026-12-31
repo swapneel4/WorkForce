@@ -47,7 +47,7 @@ def show(store, today, person):
         ('Overdue', sum(bool(row['due'] and row['due'] < now) for row in rows), 'Open work past its due date', '!'),
         ('Due this week', sum(bool(row['due'] and now <= row['due'] <= next_week) for row in rows), 'By the next seven days', '↗'),
     ])
-    search, kind_filter, due_filter = st.columns([2, 1, 1])
+    search, kind_filter, due_filter = st.columns([2, 1, 1], vertical_alignment='bottom')
     query = search.text_input('Find work', placeholder='Title or assignee').strip().casefold()
     kind = kind_filter.selectbox('Work type', sorted({row['label'] for row in rows}), index=None, placeholder='All work')
     deadline = due_filter.selectbox('Deadline', ['Any deadline', 'Overdue', 'Next seven days', 'No due date'])

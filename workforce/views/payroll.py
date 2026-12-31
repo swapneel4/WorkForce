@@ -92,7 +92,7 @@ def payslip_preview(store, actor, today, row):
 
 def register(store, actor, month, today, rows, selected=None):
     period = month.strftime('%Y-%m')
-    search, department, status_column = st.columns([2, 1, 1])
+    search, department, status_column = st.columns([2, 1, 1], vertical_alignment='bottom')
     query = search.text_input('Find a payslip', placeholder='Employee name or WF-ID', max_chars=100).strip().casefold()
     dept = department.selectbox('Register department', sorted({row['department_name'] for row in rows}),
                                 index=None, placeholder='All departments')

@@ -218,9 +218,10 @@ def login(store, company, *, hosted):
 
 def sidebar(module, person, company, current, unread, *, hosted_store=None):
     with st.sidebar:
-        brand()
-        if company:
-            st.caption(company)
+        with st.container(key='sidebar-brand', gap='xxsmall'):
+            brand()
+            if company:
+                st.caption(company)
         if module == 'CRM':
             label = person['department_label']
             st.html(f'<div class="wf-sidebar-label">{escape(label.upper())} CRM</div>')
@@ -230,12 +231,13 @@ def sidebar(module, person, company, current, unread, *, hosted_store=None):
             st.html('<div class="wf-sidebar-label">HRM WORKSPACE</div>')
             pages = [('Dashboard', 'HRM Dashboard', ':material/dashboard:'),
                      *((page, page, icon) for page, (_, icon) in HR_PAGES.items())]
-        for name, title, icon in pages:
-            if name == 'Notifications' and unread:
-                title = f'Notifications ({unread})'
-            st.button(title, key=f'nav_{name}', icon=icon, width='stretch',
-                      type='primary' if name == current else 'tertiary', on_click=select_page, args=(name,))
-        with st.container(key='sidebar-account'):
+        with st.container(key='sidebar-navigation', gap='xxsmall'):
+            for name, title, icon in pages:
+                if name == 'Notifications' and unread:
+                    title = f'Notifications ({unread})'
+                st.button(title, key=f'nav_{name}', icon=icon, width='stretch',
+                          type='primary' if name == current else 'tertiary', on_click=select_page, args=(name,))
+        with st.container(key='sidebar-account', gap='xxsmall'):
             if hosted_store is None:
                 st.html('''<form class="wf-sign-out" action="workforce/session/logout" method="post">
                     <button type="submit">Sign out</button>
@@ -255,19 +257,21 @@ def sidebar(module, person, company, current, unread, *, hosted_store=None):
 
 def header(store, today, person, module, page):
     sales = module == 'CRM' and is_sales(person['department'])
-    left, right = st.columns([3, 2], vertical_alignment='center')
     search = ''
-    if page not in ('People', 'My Requests', 'Notifications'):
-        placeholder = 'Search employees…'
-        if module == 'CRM':
-            placeholder = 'Search leads…' if sales else 'Search department records…'
-        if page == 'Projects & Tasks':
-            placeholder = 'Search projects or tasks…'
-        search = left.text_input('Search', placeholder=placeholder,
-                                 label_visibility='collapsed', max_chars=100, key='global_search').strip()
-    with right:
-        st.html(f'<time class="wf-header-date" datetime="{today.isoformat()}">{today:%d %b %Y}</time>')
-    st.html('<hr class="wf-divider">')
+    date_label = f'<time class="wf-header-date" datetime="{today.isoformat()}">{today:%d %b %Y}</time>'
+    with st.container(key='workspace-toolbar', gap='xxsmall'):
+        if page in ('People', 'My Requests', 'Notifications'):
+            st.html(date_label)
+        else:
+            left, right = st.columns([3, 1], vertical_alignment='center')
+            placeholder = 'Search employees…'
+            if module == 'CRM':
+                placeholder = 'Search leads…' if sales else 'Search department records…'
+            if page == 'Projects & Tasks':
+                placeholder = 'Search projects or tasks…'
+            search = left.text_input('Search', placeholder=placeholder, label_visibility='collapsed', max_chars=100,
+                                     key='global_search').strip()
+            right.html(date_label)
     if not search:
         return
     if len(search) < 2:
@@ -355,12 +359,11 @@ def main(*, hosted=False):
     st.session_state['page'] = page
     unread = hr_workflows.unread_count(store, person['id'])
     sidebar(module, person, company, page, unread, hosted_store=store if hosted else None)
-    header(store, today, person, module, page)
-    notice = st.session_state.pop('notice', None)
-    if notice:
-        st.success(notice)
-
-    with activity_scope(module, person, page):
+    with st.container(key='workspace-content'), activity_scope(module, person, page):
+        header(store, today, person, module, page)
+        notice = st.session_state.pop('notice', None)
+        if notice:
+            st.success(notice)
         if page == 'Dashboard':
             with st.container(key='workspace-dashboard'):
                 DASHBOARDS[module](store, today, person)

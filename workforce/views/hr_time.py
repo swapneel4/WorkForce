@@ -193,7 +193,7 @@ def calendar_panel(store, actor, today, year):
 def show(store, today, actor):
     heading('Time & Leave', 'Attendance calendars, leave balances and request history.')
     manager = manages_hr(actor)
-    month_filter, employee_filter = st.columns(2)
+    month_filter, employee_filter = st.columns(2, vertical_alignment='bottom')
     month_default = None if 'hr_time_month' in st.session_state else today.replace(day=1)
     month = (month_filter.date_input('Reporting month', month_default, key='hr_time_month') or today).replace(day=1)
     employee = actor

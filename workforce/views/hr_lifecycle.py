@@ -92,7 +92,7 @@ def show(store, today, actor):
         if leader:
             start_form(store, today, actor, [row for row in people if row['status'] == 'Active'])
         cases = hr.lifecycle_cases(store, actor)
-        filter_column, status_column = st.columns(2)
+        filter_column, status_column = st.columns(2, vertical_alignment='bottom')
         kind = filter_column.selectbox('Checklist type filter', list(hr.CHECKLISTS), index=None, placeholder='All checklists')
         state = status_column.selectbox('Checklist status', ['Open', 'Completed'], index=None, placeholder='All statuses')
         visible = [{**row, 'state': 'Completed' if row['completed_on'] else 'Open'} for row in cases

@@ -21,8 +21,9 @@ def rupees(paise, compact=False):
 
 
 def heading(title, subtitle):
-    st.title(title, anchor=False)
-    st.caption(subtitle)
+    with st.container(key='page-heading', gap='xxsmall'):
+        st.title(title, anchor=False)
+        st.caption(subtitle)
 
 
 def cards(items):
@@ -42,7 +43,7 @@ def table(rows, columns, empty='No records to display.', key=None):
         st.info(empty)
         return
     display = [{label: row.get(field) for field, label in columns.items()} for row in rows]
-    st.dataframe(pd.DataFrame(display), hide_index=True, width='stretch', row_height=38, key=key)
+    st.dataframe(pd.DataFrame(display), hide_index=True, width='stretch', row_height=40, key=key)
 
 
 def csv_download(label, rows, filename, key=None):
@@ -83,9 +84,9 @@ def chart(rows, x, y, color=None, kind='bar', order=None, percentage=False):
                                      legend=alt.Legend(orient='bottom'))
     plot = (plot.encode(**encoding).properties(height=235, background='transparent')
             .configure_view(stroke=None)
-            .configure_axis(labelFont='Segoe UI', titleFont='Segoe UI', labelColor='#50647f', titleColor='#50647f',
-                            domain=False, tickSize=0, gridColor='#e5edf7', labelPadding=7)
-            .configure_legend(labelFont='Segoe UI', labelColor='#50647f'))
+            .configure_axis(labelFont='Inter', titleFont='Inter', labelColor='#50647f', titleColor='#50647f',
+                            labelFontSize=11, domain=False, tickSize=0, gridColor='#e5edf7', labelPadding=8)
+            .configure_legend(labelFont='Inter', labelColor='#50647f'))
     st.altair_chart(plot, width='stretch', theme=None)
 
 

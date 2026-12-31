@@ -13,7 +13,7 @@ def dashboard_heading(title, subtitle):
 
 
 def dashboard_link(label, page, icon, key):
-    st.button(label, key=key, icon=icon, on_click=st.session_state.update, args=({'page': page},))
+    st.button(label, key=key, icon=icon, width='stretch', on_click=st.session_state.update, args=({'page': page},))
 
 
 def counts_by(rows, field, label, metric, options):
@@ -23,8 +23,8 @@ def counts_by(rows, field, label, metric, options):
 
 def chart_style(plot):
     return (plot.configure_view(stroke=None)
-            .configure_axis(labelFont='Segoe UI', titleFont='Segoe UI', labelColor='#415b78', titleColor='#415b78',
-                            labelFontSize=12, domain=False, tickSize=0, gridColor='#e0e9f5', labelPadding=8)
+            .configure_axis(labelFont='Inter', titleFont='Inter', labelColor='#415b78', titleColor='#415b78',
+                            labelFontSize=11, domain=False, tickSize=0, gridColor='#e0e9f5', labelPadding=8)
             .properties(background='transparent'))
 
 

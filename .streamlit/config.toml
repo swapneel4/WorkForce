@@ -4,7 +4,17 @@ primaryColor = "#1965d3"
 backgroundColor = "#f6f7f9"
 secondaryBackgroundColor = "#ffffff"
 textColor = "#17243a"
-font = "sans serif"
+font = "Inter, sans-serif"
+headingFont = "Inter, sans-serif"
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/InterVariable.woff2"
+weight = "100 900"
+style = "normal"
+
+[server]
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

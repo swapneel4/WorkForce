@@ -23,7 +23,7 @@ def show(store, today, person):
     leader = crm_owner(person) is None
     heading('Reports & Activity', 'Department results, turnaround times and change history.' if leader else
             'Results and activity for your assigned work.')
-    start_input, end_input, status_input = st.columns(3)
+    start_input, end_input, status_input = st.columns(3, vertical_alignment='bottom')
     first = start_input.date_input('Report from', today - timedelta(days=29), key='crm_report_from')
     last = end_input.date_input('Report through', today, key='crm_report_through')
     if first > last:

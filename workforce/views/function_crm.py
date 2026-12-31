@@ -98,7 +98,7 @@ def show(store, today, person):
     scope = 'Company records for this department' if manager_access else 'Records assigned to you'
     heading('Department Records', f"{function.navigation} · {scope}")
     rows = records_for(store, person)
-    left, center, right = st.columns([2, 1, 1])
+    left, center, right = st.columns([2, 1, 1], vertical_alignment='bottom')
     query = left.text_input('Find records', placeholder=f'Name or {function.entity.lower()}').strip().casefold()
     category = center.selectbox('Filter by type', ['All types', *function.types])
     status = right.selectbox('Filter by status', ['All statuses', *function.stages])
