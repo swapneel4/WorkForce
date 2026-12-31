@@ -309,8 +309,14 @@ def clear_employee_state():
 
 
 def main(*, hosted=False):
-    st.set_page_config(page_title='WorkForce', page_icon='💼', layout='wide', initial_sidebar_state='auto')
-    css = (Path(__file__).parent / 'ui' / 'styles.css').read_text(encoding='utf-8')
+    ui_directory = Path(__file__).parent / 'ui'
+    st.set_page_config(
+        page_title='WorkForce',
+        page_icon=str(ui_directory / 'assets' / 'workforce-icon.png'),
+        layout='wide',
+        initial_sidebar_state='auto',
+    )
+    css = (ui_directory / 'styles.css').read_text(encoding='utf-8')
     st.html(f'<style>{css}\n{office_watermark_style()}</style>')
     access_token = (st.session_state.get(HOSTED_COMPANY_ACCESS_KEY) if hosted else
                     st.context.cookies.get(company_access.COMPANY_ACCESS_COOKIE))
