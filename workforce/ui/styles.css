@@ -173,7 +173,7 @@
     font-weight: 620;
 }
 
-.wf-auth-form :is(select, input[type="email"], input[type="password"]) {
+.wf-auth-form :is(select, input:not([type]), input[type="email"], input[type="password"]) {
     width: 100%;
     min-height: 2.6rem;
     padding: .52rem .72rem;
@@ -200,6 +200,17 @@
 
 .wf-auth-form button { color: #fff; background: var(--wf-blue); border: 1px solid var(--wf-blue); }
 .wf-auth-form button:hover { background: var(--wf-blue-dark); }
+.wf-switch-company button {
+    min-height: 2.5rem;
+    padding: .35rem .55rem;
+    border: 0;
+    border-radius: .5rem;
+    background: transparent;
+    color: var(--wf-blue-dark);
+    font: inherit;
+    cursor: pointer;
+}
+.wf-switch-company button:hover { background: var(--wf-blue-light); }
 .wf-sign-out button { color: #e0eaff; background: transparent; border: 0; }
 .wf-sign-out button:hover { color: #fff; background: #293f62; }
 
