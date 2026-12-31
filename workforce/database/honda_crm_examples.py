@@ -1,7 +1,8 @@
 from datetime import timedelta
 
 from workforce.database.department_crm import DEMO_ITEMS
-from workforce.services.crm_functions import contact_types, function_for
+from workforce.services.crm_contact_types import contact_types
+from workforce.services.crm_functions import function_for
 
 
 SALES_ACCOUNTS = (
