@@ -2,7 +2,7 @@
 
 ## Cloud viva demo
 
-This is the cloud edition of the WorkForce college project. The company admin account opens the login page for Honda India, Shoei, or Brembo. Use `honda-admin`, `shoei-admin`, or `brembo-admin` with the company's privately issued access code. The repository contains the public verification key.
+This is the cloud edition of the WorkForce college project. Choose `honda-admin`, `shoei-admin`, or `brembo-admin` from the **Company ID** dropdown and enter the same sample password as the employee accounts to open the selected company's login page.
 
 On the company login page, choose **CRM Management**, **CRM Employee**, **HRM Management**, or **HRM Employee**. Select an eligible employee and use the sample password `1234567890`. The company name appears in the sidebar after sign-in. **Sign out** returns to the company login. **Switch company** returns to the admin login.
 

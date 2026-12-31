@@ -5,33 +5,47 @@ from hmac import compare_digest
 from secrets import token_urlsafe
 from time import time
 
-from workforce.company_admin_codes import verify_company_code
-from workforce.company_workspaces import available_companies
+from workforce.companies import COMPANIES
+from workforce.company_workspaces import available_companies, company_workspace
+from workforce.database.accounts import SAMPLE_PASSWORD
 from workforce.database.sessions import REMEMBER_SECONDS, SESSION_SECONDS, _token_hash
 from workforce.workspace import _account_setting, database_path
 
 
 COMPANY_ACCESS_COOKIE = 'workforce_company_access'
-COMPANY_ACCESS_ERROR = 'Company sign-in failed. Check the admin username and access code or password.'
+COMPANY_ACCESS_ERROR = 'Company sign-in failed. Check the company ID and password.'
 
 
 def _access_path():
     return database_path().with_suffix('.company-access.sqlite3')
 
 
+def company_admin_ids():
+    return {f'{company}-admin': company for company in available_companies()}
+
+
+def _is_demo_workspace(company):
+    if os.environ.get('WORKFORCE_DEMO', '1') == '0':
+        return False
+    store = company_workspace(company)
+    settings = {row['key']: row['value'] for row in store.all(
+        "SELECT key, value FROM settings WHERE key IN ('mode', 'dataset')"
+    )}
+    return settings.get('mode') == 'demo' and settings.get('dataset') == f'{COMPANIES[company].name} · Fictional demo'
+
+
 def admin_company(username, password):
     if not password or len(password) > 128:
         return None
-    username = username.strip().casefold()
-    company = next((key for key in available_companies() if username == f'{key}-admin'), None)
+    company = company_admin_ids().get(username.strip().casefold())
     if company is None:
         return None
-    expected = _account_setting(f'WORKFORCE_{company.upper()}_ADMIN_PASSWORD')
-    if isinstance(expected, str) and expected:
-        return company if compare_digest(password.encode('utf-8'), expected.encode('utf-8')) else None
-    if os.environ.get('WORKFORCE_DEMO', '1') != '0' and verify_company_code(company, password.strip()):
-        return company
-    return None
+    expected = _account_setting(f'WORKFORCE_{company.upper()}_ADMIN_PASSWORD') or SAMPLE_PASSWORD
+    if not isinstance(expected, str) or not compare_digest(password.encode('utf-8'), expected.encode('utf-8')):
+        return None
+    if expected == SAMPLE_PASSWORD and not _is_demo_workspace(company):
+        return None
+    return company
 
 
 def issue(username, password, remember, previous=None):

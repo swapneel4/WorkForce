@@ -6,6 +6,7 @@ from pathlib import Path
 import streamlit as st
 
 from workforce import company_access
+from workforce.company_access import company_admin_ids
 from workforce.companies import COMPANIES, read_company_cookie
 from workforce.company_workspaces import company_workspace, employee_roster
 from workforce.database import accounts, department_crm, projects as project_data, sessions
@@ -73,27 +74,38 @@ def select_page(page):
 
 
 def company_login(*, hosted):
+    admin_ids = company_admin_ids()
+
+    def id_label(admin_id):
+        return f'{admin_id} · {COMPANIES[admin_ids[admin_id]].name}'
+
     with st.container(key='login-card'):
         with st.container(key='login-intro'):
             brand()
             heading('Company Admin Login', 'Sign in to open your company’s CRM and HRM portal.')
         if hosted:
             with st.form('hosted_company_login', clear_on_submit=True, border=False):
-                username = st.text_input('Admin username', max_chars=80)
-                password = st.text_input('Admin access code or password', type='password', max_chars=128)
+                username = st.selectbox('Company ID', list(admin_ids), index=None, placeholder='Choose a company ID',
+                                        format_func=id_label)
+                password = st.text_input('Admin password', type='password', max_chars=128)
                 submitted = st.form_submit_button('Open company portal', type='primary', width='stretch')
             if submitted:
-                token = company_access.issue(username, password, remember=False)
+                token = company_access.issue(username or '', password, remember=False)
                 if token:
                     st.session_state[HOSTED_COMPANY_ACCESS_KEY] = token
                     st.rerun()
                 st.error(company_access.COMPANY_ACCESS_ERROR)
         else:
-            st.html('''<form class="wf-auth-form" action="workforce/company/login" method="post">
-                <label>Admin username
-                    <input name="username" autocomplete="username" maxlength="80" required>
+            options = ''.join(f'<option value="{escape(admin_id)}">{escape(id_label(admin_id))}</option>'
+                              for admin_id in admin_ids)
+            st.html(f'''<form class="wf-auth-form" action="workforce/company/login" method="post">
+                <label>Company ID
+                    <select name="username" autocomplete="username" required>
+                        <option value="" selected disabled>Choose a company ID</option>
+                        {options}
+                    </select>
                 </label>
-                <label>Admin access code or password
+                <label>Admin password
                     <input type="password" name="password" autocomplete="current-password" maxlength="128" required>
                 </label>
                 <label class="wf-remember"><input type="checkbox" name="remember" value="1" checked> Keep this company open on this browser</label>
